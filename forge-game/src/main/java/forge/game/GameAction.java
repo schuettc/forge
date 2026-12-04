@@ -1581,6 +1581,10 @@ public class GameAction {
                 checkAgain |= stateBasedAction704_5u(p);
             }
 
+            if (game.getRules().hasPlaneswalkerUniquenessRule()) {
+                checkAgain |= handlePlaneswalkerUniquenessRule(noRegCreats);
+            }
+
             // 704.5m World rule
             checkAgain |= handleWorldRule(noRegCreats);
 
@@ -2043,6 +2047,25 @@ public class GameAction {
         }
 
         return recheck;
+    }
+
+    private boolean handlePlaneswalkerUniquenessRule(CardCollection noRegCreats) {
+        Multimap<String, Card> byType = MultimapBuilder.hashKeys().arrayListValues().build();
+        for (Card c : CardLists.filter(game.getCardsIn(ZoneType.Battlefield), CardPredicates.PLANESWALKERS)) {
+            for (String type : c.getType().getPlaneswalkerTypes()) {
+                byType.put(type, c);
+            }
+        }
+
+        CardCollection removed = new CardCollection();
+        for (Collection<Card> sameType : byType.asMap().values()) {
+            if (sameType.size() > 1) {
+                removed.addAll(sameType);
+            }
+        }
+        noRegCreats.addAll(removed);
+
+        return !removed.isEmpty();
     }
 
     private boolean handleLegendRule(Player p, CardCollection noRegCreats) {
