@@ -4,9 +4,16 @@ import java.util.EnumSet;
 import java.util.Set;
 
 public class GameRules {
+    public enum LegendRule {
+        PER_PLAYER, // each player keeps one of each name (current rules)
+        ALL_DIE, // every copy goes, whoever controls it (Champions of Kamigawa to Magic 2014)
+        NEWER_DIES // the oldest copy stays, whoever controls it (before Champions of Kamigawa)
+    }
+
     private final GameType gameType;
     private boolean manaBurn;
     private boolean orderCombatants;
+    private LegendRule legendRule = LegendRule.PER_PLAYER;
     private int poisonCountersToLose = 10; // is commonly 10, but turns into 15 for 2HG
     private int gamesPerMatch = 3;
     private int gamesToWinMatch = 2;
@@ -45,6 +52,13 @@ public class GameRules {
     }
     public void setOrderCombatants(final boolean ordered) {
         this.orderCombatants = ordered;
+    }
+
+    public LegendRule getLegendRule() {
+        return legendRule;
+    }
+    public void setLegendRule(final LegendRule legendRule) {
+        this.legendRule = legendRule;
     }
 
     public int getPoisonCountersToLose() {

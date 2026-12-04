@@ -1556,7 +1556,9 @@ public class GameAction {
                 if (!spaceSculptors.isEmpty() && !spaceSculptors.contains(p)) {
                     checkAgain |= stateBasedAction704_5u(p);
                 }
-                checkAgain |= handleLegendRule(p, noRegCreats);
+                if (game.getRules().getLegendRule() == GameRules.LegendRule.PER_PLAYER) {
+                    checkAgain |= handleLegendRule(p, noRegCreats);
+                }
 
                 if ((game.getRules().hasAppliedVariant(GameType.Commander)
                         || game.getRules().hasAppliedVariant(GameType.Brawl)
@@ -1579,6 +1581,10 @@ public class GameAction {
             }
             for (Player p : spaceSculptors) {
                 checkAgain |= stateBasedAction704_5u(p);
+            }
+
+            if (game.getRules().getLegendRule() != GameRules.LegendRule.PER_PLAYER) {
+                checkAgain |= handleLegendRule(null, noRegCreats);
             }
 
             // 704.5m World rule
@@ -2045,11 +2051,12 @@ public class GameAction {
         return recheck;
     }
 
+    // with no player, the older legend rules apply to the legends of all players
     private boolean handleLegendRule(Player p, CardCollection noRegCreats) {
         final List<Card> a = Lists.newArrayList();
 
         // check for ignore legend rule
-        for (Card c : CardLists.getType(p.getCardsIn(ZoneType.Battlefield), "Legendary")) {
+        for (Card c : CardLists.getType(p == null ? game.getCardsIn(ZoneType.Battlefield) : p.getCardsIn(ZoneType.Battlefield), "Legendary")) {
             if (!c.ignoreLegendRule()) {
                 a.add(c);
             }
@@ -2083,8 +2090,8 @@ public class GameAction {
 
             recheck = true;
 
-            Card toKeep = p.getController().chooseSingleEntityForEffect(cc, new SpellAbility.EmptySa(ApiType.InternalLegendaryRule, new Card(-1, game), p),
-                    "You have multiple legendary permanents named \""+name+"\" in play.\n\nChoose the one to stay on battlefield (the rest will be moved to graveyard)", null);
+            Card toKeep = chooseLegendToKeep(p, cc,
+                    "You have multiple legendary permanents named \""+name+"\" in play.\n\nChoose the one to stay on battlefield (the rest will be moved to graveyard)");
             cc.remove(toKeep);
             removed.addAll(cc);
         }
@@ -2096,8 +2103,8 @@ public class GameAction {
         if (emptyNameAllNonLegendary.size() > 1) {
             recheck = true;
 
-            Card toKeep = p.getController().chooseSingleEntityForEffect(emptyNameAllNonLegendary, new SpellAbility.EmptySa(ApiType.InternalLegendaryRule, new Card(-1, game), p),
-                    "You have multiple legendary permanents with non legendary creature names in play.\n\nChoose the one to stay on battlefield (the rest will be moved to graveyard)", null);
+            Card toKeep = chooseLegendToKeep(p, emptyNameAllNonLegendary,
+                    "You have multiple legendary permanents with non legendary creature names in play.\n\nChoose the one to stay on battlefield (the rest will be moved to graveyard)");
             emptyNameAllNonLegendary.remove(toKeep);
             removed.addAll(emptyNameAllNonLegendary);
 
@@ -2105,6 +2112,20 @@ public class GameAction {
         noRegCreats.addAll(removed);
 
         return recheck;
+    }
+
+    private Card chooseLegendToKeep(Player p, CardCollection cc, String message) {
+        if (p != null) {
+            return p.getController().chooseSingleEntityForEffect(cc, new SpellAbility.EmptySa(ApiType.InternalLegendaryRule, new Card(-1, game), p), message, null);
+        }
+        if (game.getRules().getLegendRule() == GameRules.LegendRule.NEWER_DIES) {
+            // the oldest stays; on a tie for oldest, all go, as with the world rule
+            Card oldest = Collections.min(cc, CardPredicates.compareByGameTimestamp());
+            if (CardLists.count(cc, c -> c.getGameTimestamp() == oldest.getGameTimestamp()) == 1) {
+                return oldest;
+            }
+        }
+        return null;
     }
 
     private boolean handleWorldRule(CardCollection noRegCreats) {
