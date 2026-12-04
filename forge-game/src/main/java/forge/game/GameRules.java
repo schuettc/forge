@@ -14,6 +14,7 @@ public class GameRules {
     private boolean manaBurn;
     private boolean orderCombatants;
     private LegendRule legendRule = LegendRule.PER_PLAYER;
+    private boolean planeswalkerUniquenessRule;
     private int poisonCountersToLose = 10; // is commonly 10, but turns into 15 for 2HG
     private int gamesPerMatch = 3;
     private int gamesToWinMatch = 2;
@@ -59,6 +60,14 @@ public class GameRules {
     }
     public void setLegendRule(final LegendRule legendRule) {
         this.legendRule = legendRule;
+    }
+
+    /** Planeswalkers sharing a planeswalker type all go, whoever controls them (Lorwyn to Ixalan). */
+    public boolean hasPlaneswalkerUniquenessRule() {
+        return planeswalkerUniquenessRule;
+    }
+    public void setPlaneswalkerUniquenessRule(final boolean planeswalkerUniquenessRule) {
+        this.planeswalkerUniquenessRule = planeswalkerUniquenessRule;
     }
 
     public int getPoisonCountersToLose() {
