@@ -10,11 +10,17 @@ public class GameRules {
         NEWER_DIES // the oldest copy stays, whoever controls it (before Champions of Kamigawa)
     }
 
+    public enum PlaneswalkerUniquenessRule {
+        OFF, // current rules
+        WORLD_WIDE, // planeswalkers sharing a type all go, whoever controls them (Lorwyn to Magic 2014)
+        PER_PLAYER // a player keeps one of those sharing a type (Magic 2014 to Ixalan)
+    }
+
     private final GameType gameType;
     private boolean manaBurn;
     private boolean orderCombatants;
     private LegendRule legendRule = LegendRule.PER_PLAYER;
-    private boolean planeswalkerUniquenessRule;
+    private PlaneswalkerUniquenessRule planeswalkerUniquenessRule = PlaneswalkerUniquenessRule.OFF;
     private int poisonCountersToLose = 10; // is commonly 10, but turns into 15 for 2HG
     private int gamesPerMatch = 3;
     private int gamesToWinMatch = 2;
@@ -62,11 +68,10 @@ public class GameRules {
         this.legendRule = legendRule;
     }
 
-    /** Planeswalkers sharing a planeswalker type all go, whoever controls them (Lorwyn to Ixalan). */
-    public boolean hasPlaneswalkerUniquenessRule() {
+    public PlaneswalkerUniquenessRule getPlaneswalkerUniquenessRule() {
         return planeswalkerUniquenessRule;
     }
-    public void setPlaneswalkerUniquenessRule(final boolean planeswalkerUniquenessRule) {
+    public void setPlaneswalkerUniquenessRule(final PlaneswalkerUniquenessRule planeswalkerUniquenessRule) {
         this.planeswalkerUniquenessRule = planeswalkerUniquenessRule;
     }
 
