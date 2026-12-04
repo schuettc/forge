@@ -1576,13 +1576,16 @@ public class GameAction {
                 }
 
                 checkAgain |= handlePlaneswalkerRule(p, noRegCreats);
+                if (game.getRules().getPlaneswalkerUniquenessRule() == GameRules.PlaneswalkerUniquenessRule.PER_PLAYER) {
+                    checkAgain |= handlePlaneswalkerUniquenessRule(p, noRegCreats);
+                }
             }
             for (Player p : spaceSculptors) {
                 checkAgain |= stateBasedAction704_5u(p);
             }
 
-            if (game.getRules().hasPlaneswalkerUniquenessRule()) {
-                checkAgain |= handlePlaneswalkerUniquenessRule(noRegCreats);
+            if (game.getRules().getPlaneswalkerUniquenessRule() == GameRules.PlaneswalkerUniquenessRule.WORLD_WIDE) {
+                checkAgain |= handlePlaneswalkerUniquenessRule(null, noRegCreats);
             }
 
             // 704.5m World rule
@@ -2049,19 +2052,31 @@ public class GameAction {
         return recheck;
     }
 
-    private boolean handlePlaneswalkerUniquenessRule(CardCollection noRegCreats) {
+    // with no player, every planeswalker sharing a type goes, whoever controls it
+    private boolean handlePlaneswalkerUniquenessRule(Player p, CardCollection noRegCreats) {
         Multimap<String, Card> byType = MultimapBuilder.hashKeys().arrayListValues().build();
-        for (Card c : CardLists.filter(game.getCardsIn(ZoneType.Battlefield), CardPredicates.PLANESWALKERS)) {
+        for (Card c : p == null ? CardLists.filter(game.getCardsIn(ZoneType.Battlefield), CardPredicates.PLANESWALKERS) : p.getPlaneswalkersInPlay()) {
             for (String type : c.getType().getPlaneswalkerTypes()) {
                 byType.put(type, c);
             }
         }
 
         CardCollection removed = new CardCollection();
-        for (Collection<Card> sameType : byType.asMap().values()) {
-            if (sameType.size() > 1) {
-                removed.addAll(sameType);
+        for (Map.Entry<String, Collection<Card>> e : byType.asMap().entrySet()) {
+            CardCollection sameType = new CardCollection(e.getValue());
+            if (p != null) {
+                // a planeswalker already going for another type isn't offered again
+                sameType.removeAll(removed);
             }
+            if (sameType.size() < 2) {
+                continue;
+            }
+            if (p != null) {
+                Card toKeep = p.getController().chooseSingleEntityForEffect(sameType, new SpellAbility.EmptySa(ApiType.InternalLegendaryRule, new Card(-1, game), p),
+                        "You have multiple planeswalkers with type \""+e.getKey()+"\" in play.\n\nChoose the one to stay on battlefield (the rest will be moved to graveyard)", null);
+                sameType.remove(toKeep);
+            }
+            removed.addAll(sameType);
         }
         noRegCreats.addAll(removed);
 
