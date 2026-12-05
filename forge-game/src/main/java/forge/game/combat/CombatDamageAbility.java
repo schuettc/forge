@@ -20,7 +20,7 @@ import java.util.Map;
  * dealt when it resolves. A source that has left the battlefield still deals its damage, as it last existed there; a
  * creature or planeswalker that has left is dealt none.
  */
-public class CombatDamageAbility extends Ability {
+public class CombatDamageAbility extends Ability implements Cloneable {
     private final CardDamageTable assigned;
     private final Map<Card, Card> sourceLKI = new HashMap<>();
 

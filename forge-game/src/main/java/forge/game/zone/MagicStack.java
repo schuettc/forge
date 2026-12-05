@@ -315,7 +315,8 @@ public class MagicStack /* extends MyObservable */ implements Iterable<SpellAbil
             return;
         }
 
-        if (sp.isAbility() && !sp.isCopied() && !sp.isTrigger()) {
+        // combat damage on the stack is a game action, not an activated ability
+        if (sp.isAbility() && !sp.isCopied() && !sp.isTrigger() && !(sp instanceof forge.game.combat.CombatDamageAbility)) {
             addAbilityActivatedThisTurn(sp);
         }
 
