@@ -21,6 +21,7 @@ public class GameRules {
     private boolean orderCombatants;
     private LegendRule legendRule = LegendRule.PER_PLAYER;
     private PlaneswalkerUniquenessRule planeswalkerUniquenessRule = PlaneswalkerUniquenessRule.OFF;
+    private boolean combatDamageUsesStack;
     private int poisonCountersToLose = 10; // is commonly 10, but turns into 15 for 2HG
     private int gamesPerMatch = 3;
     private int gamesToWinMatch = 2;
@@ -73,6 +74,14 @@ public class GameRules {
     }
     public void setPlaneswalkerUniquenessRule(final PlaneswalkerUniquenessRule planeswalkerUniquenessRule) {
         this.planeswalkerUniquenessRule = planeswalkerUniquenessRule;
+    }
+
+    /** Before Magic 2010 (Comprehensive Rules of February 2004, 310.1): combat damage goes on the stack and is dealt when it resolves. */
+    public boolean hasCombatDamageOnStack() {
+        return combatDamageUsesStack;
+    }
+    public void setCombatDamageOnStack(final boolean onStack) {
+        this.combatDamageUsesStack = onStack;
     }
 
     public int getPoisonCountersToLose() {
