@@ -48,7 +48,7 @@ public class GameRules {
         this.orderCombatants = ordered;
     }
 
-    /** Before Magic 2010 (rule 510.1, 1999-2009): combat damage is put on the stack and dealt when it resolves. */
+    /** Before Magic 2010 (Comprehensive Rules of February 2004, 310.1): combat damage goes on the stack and is dealt when it resolves. */
     public boolean hasCombatDamageOnStack() {
         return combatDamageUsesStack;
     }
