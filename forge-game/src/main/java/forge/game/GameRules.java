@@ -7,6 +7,7 @@ public class GameRules {
     private final GameType gameType;
     private boolean manaBurn;
     private boolean orderCombatants;
+    private boolean combatDamageUsesStack;
     private int poisonCountersToLose = 10; // is commonly 10, but turns into 15 for 2HG
     private int gamesPerMatch = 3;
     private int gamesToWinMatch = 2;
@@ -45,6 +46,14 @@ public class GameRules {
     }
     public void setOrderCombatants(final boolean ordered) {
         this.orderCombatants = ordered;
+    }
+
+    /** Before Magic 2010 (rule 510.1, 1999-2009): combat damage is put on the stack and dealt when it resolves. */
+    public boolean hasCombatDamageOnStack() {
+        return combatDamageUsesStack;
+    }
+    public void setCombatDamageOnStack(final boolean onStack) {
+        this.combatDamageUsesStack = onStack;
     }
 
     public int getPoisonCountersToLose() {

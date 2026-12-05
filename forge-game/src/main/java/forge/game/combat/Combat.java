@@ -972,6 +972,18 @@ public class Combat {
         game.copyLastState();
     }
 
+    /**
+     * Combat damage on the stack (before Magic 2010): the assignment just made goes on the stack as one item, and
+     * is dealt when it resolves instead of now.
+     */
+    public void putAssignedDamageOnStack() {
+        final Game game = playerWhoAttacks.getGame();
+        CardDamageTable assigned = new CardDamageTable(damageMap.get());
+        damageMap.get().clear();
+        CombatDamageAbility item = new CombatDamageAbility(game, playerWhoAttacks, assigned);
+        game.getStack().add(item);
+    }
+
     public final boolean isUnblocked(final Card att) {
         AttackingBand band = getBandOfAttacker(att);
         return band != null && Boolean.FALSE.equals(band.isBlocked());
