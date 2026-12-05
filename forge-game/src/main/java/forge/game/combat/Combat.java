@@ -980,6 +980,11 @@ public class Combat {
         final Game game = playerWhoAttacks.getGame();
         CardDamageTable assigned = new CardDamageTable(damageMap.get());
         damageMap.get().clear();
+        // nothing to deal (a blocked attacker whose blocker is gone, a 0-power creature): no item on the stack
+        assigned.values().removeIf(dmg -> dmg <= 0);
+        if (assigned.isEmpty()) {
+            return;
+        }
         CombatDamageAbility item = new CombatDamageAbility(game, playerWhoAttacks, assigned);
         game.getStack().add(item);
     }
