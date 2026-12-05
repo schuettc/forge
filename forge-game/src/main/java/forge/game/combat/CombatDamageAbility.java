@@ -1,30 +1,37 @@
 package forge.game.combat;
 
 import com.google.common.collect.Table;
+import forge.card.ColorSet;
+import forge.card.GamePieceType;
+import forge.card.mana.ManaCost;
 import forge.game.Game;
 import forge.game.GameEntity;
+import forge.game.GameEntityCounterTable;
+import forge.game.IEntityMap;
 import forge.game.card.Card;
 import forge.game.card.CardCopyService;
 import forge.game.card.CardDamageTable;
 import forge.game.cost.Cost;
 import forge.game.player.Player;
 import forge.game.spellability.Ability;
+import forge.game.spellability.SpellAbility;
 import forge.game.zone.ZoneType;
-import forge.card.mana.ManaCost;
 
 import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Combat damage on the stack (rules before Magic 2010): the combat damage step's assignment, held on the stack and
- * dealt when it resolves. A source that has left the battlefield still deals its damage, as it last existed there; a
- * creature or planeswalker that has left is dealt none.
+ * Combat damage on the stack, as the rules had it before Magic 2010 (Comprehensive Rules of February 2004, 310):
+ * the combat damage step's assignment goes on the stack as one object and is dealt when it resolves.
+ * It isn't a spell or ability, so it can't be targeted or countered (310.3). It's dealt as assigned even if the
+ * creature dealing it has left play, which then deals it as it last existed (310.4a-b); a creature that has left
+ * play or stopped being a creature is dealt none (310.4c).
  */
 public class CombatDamageAbility extends Ability implements Cloneable {
     private final CardDamageTable assigned;
     private final Map<Card, Card> sourceLKI = new HashMap<>();
 
-    public CombatDamageAbility(Game game, Player attacker, CardDamageTable assigned) {
+    public CombatDamageAbility(final Game game, final Player attacker, final CardDamageTable assigned) {
         super(host(game, attacker), new Cost(ManaCost.ZERO, true));
         this.assigned = assigned;
         for (Card source : assigned.rowKeySet()) {
@@ -34,31 +41,38 @@ public class CombatDamageAbility extends Ability implements Cloneable {
         setStackDescription(describe());
     }
 
-    private static Card host(Game game, Player attacker) {
-        Card c = new Card(game.nextCardId(), game);
-        c.setName("Combat damage");
+    // the object on the stack is no card: it is shown as an effect, as Forge shows other objects the rules make
+    private static Card host(final Game game, final Player attacker) {
+        final Card c = new Card(game.nextCardId(), game);
+        c.setName("Combat Damage");
+        c.setGamePieceType(GamePieceType.EFFECT);
+        c.setColor(ColorSet.C);
         c.setOwner(attacker);
-        c.setController(attacker, 0);
+        c.setGameTimestamp(game.getNextTimestamp());
         return c;
     }
 
     private String describe() {
-        StringBuilder sb = new StringBuilder("Combat damage: ");
+        final StringBuilder sb = new StringBuilder("Combat damage: ");
         boolean first = true;
         for (Table.Cell<Card, GameEntity, Integer> cell : assigned.cellSet()) {
             if (!first) {
                 sb.append("; ");
             }
             first = false;
-            sb.append(cell.getRowKey().getName()).append(" deals ").append(cell.getValue()).append(" to ")
-                    .append(cell.getColumnKey() instanceof Card c ? c.getName() : cell.getColumnKey().toString());
+            sb.append(cell.getRowKey().getName()).append(" deals ").append(cell.getValue()).append(" damage to ")
+                    .append(cell.getColumnKey().getName());
         }
-        return sb.toString();
+        return sb.append(".").toString();
     }
 
-    /** The damage assigned, as it was put on the stack. */
     public CardDamageTable getAssigned() {
         return assigned;
+    }
+
+    @Override
+    public boolean isCombatDamage() {
+        return true;
     }
 
     @Override
@@ -67,33 +81,64 @@ public class CombatDamageAbility extends Ability implements Cloneable {
     }
 
     @Override
+    public boolean canBeTargetedBy(final SpellAbility sa) {
+        return false;
+    }
+
+    @Override
+    public boolean isCounterableBy(final SpellAbility sa) {
+        return false;
+    }
+
+    @Override
     public void resolve() {
         final Game game = getHostCard().getGame();
-        CardDamageTable dealt = new CardDamageTable();
+        final CardDamageTable dealt = new CardDamageTable();
         for (Table.Cell<Card, GameEntity, Integer> cell : assigned.cellSet()) {
-            GameEntity target = cell.getColumnKey();
-            if (target instanceof Card c) {
-                Card now = game.getCardState(c, null);
-                if (now == null || !now.isInZone(ZoneType.Battlefield) || !now.equalsWithGameTimestamp(c)) {
-                    continue; // a permanent that left is dealt no damage
-                }
-                target = now;
+            final GameEntity recipient = recipient(game, cell.getColumnKey());
+            if (recipient != null) {
+                dealt.put(source(game, cell.getRowKey()), recipient, cell.getValue());
             }
-            dealt.put(source(game, cell.getRowKey()), target, cell.getValue());
         }
         game.copyLastState();
-        game.getAction().dealDamage(true, dealt, new CardDamageTable(),
-                new forge.game.GameEntityCounterTable(), null);
+        game.getAction().dealDamage(true, dealt, new CardDamageTable(), new GameEntityCounterTable(), null);
+        // copy last state again for dying replacement effects
         game.copyLastState();
     }
 
-    /** The source as it is now, or as it last existed on the battlefield if it has left. */
-    private Card source(Game game, Card source) {
-        Card now = game.getCardState(source, null);
+    // 310.4c: a creature (or planeswalker or battle) that has left play, or isn't one any more, is dealt none
+    private static GameEntity recipient(final Game game, final GameEntity assignedTo) {
+        if (assignedTo instanceof Player p) {
+            return p.isInGame() ? p : null;
+        }
+        final Card c = (Card) assignedTo;
+        final Card now = game.getCardState(c, null);
+        if (now == null || !now.isInZone(ZoneType.Battlefield) || !now.equalsWithGameTimestamp(c)) {
+            return null;
+        }
+        return now.isCreature() || now.isPlaneswalker() || now.isBattle() ? now : null;
+    }
+
+    // 310.4b: the source is the creature as it currently exists, or as it most recently existed if it left play
+    private Card source(final Game game, final Card source) {
+        final Card now = game.getCardState(source, null);
         if (now != null && now.isInZone(ZoneType.Battlefield) && now.equalsWithGameTimestamp(source)) {
             return now;
         }
-        Card lki = game.getChangeZoneLKIInfo(source);
+        final Card lki = game.getChangeZoneLKIInfo(source);
         return lki != source ? lki : sourceLKI.get(source);
+    }
+
+    /** This combat damage in a copy of the game; what the copy doesn't have is left out. */
+    public CombatDamageAbility copyTo(final IEntityMap map) {
+        final CardDamageTable copied = new CardDamageTable();
+        for (Table.Cell<Card, GameEntity, Integer> cell : assigned.cellSet()) {
+            final Card source = map.map(cell.getRowKey());
+            final GameEntity recipient = map.map(cell.getColumnKey());
+            if (source != null && recipient != null) {
+                copied.put(source, recipient, cell.getValue());
+            }
+        }
+        return new CombatDamageAbility(map.getGame(), map.map(getActivatingPlayer()), copied);
     }
 }

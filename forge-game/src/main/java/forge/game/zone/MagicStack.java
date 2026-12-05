@@ -315,8 +315,7 @@ public class MagicStack /* extends MyObservable */ implements Iterable<SpellAbil
             return;
         }
 
-        // combat damage on the stack is a game action, not an activated ability
-        if (sp.isAbility() && !sp.isCopied() && !sp.isTrigger() && !(sp instanceof forge.game.combat.CombatDamageAbility)) {
+        if (sp.isAbility() && !sp.isCopied() && !sp.isTrigger() && !sp.isCombatDamage()) {
             addAbilityActivatedThisTurn(sp);
         }
 
@@ -379,7 +378,9 @@ public class MagicStack /* extends MyObservable */ implements Iterable<SpellAbil
         game.updateStackForView();
         game.fireEvent(new GameEventSpellAbilityCast(sp, si, stack.size() - 1));
 
-        if (!sp.isCopied()) {
+        if (sp.isCombatDamage()) {
+            // combat damage on the stack isn't cast, activated or copied
+        } else if (!sp.isCopied()) {
             // Run SpellAbilityCast triggers
             game.getTriggerHandler().runTrigger(TriggerType.SpellAbilityCast, runParams, true);
 
