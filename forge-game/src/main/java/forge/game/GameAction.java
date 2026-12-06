@@ -2516,7 +2516,12 @@ public class GameAction {
         }
 
         boolean isFirstGame = lastGameOutcome == null;
-        if (isFirstGame) {
+        int chooser = game.getRules().getStartingPlayerChooser();
+        if (isFirstGame && chooser >= 0 && chooser < game.getPlayers().size()) {
+            // a game of a match run outside Forge: the named player lost the last game and chooses, with no coin toss
+            goesFirst = game.getPlayers().get(chooser);
+            isFirstGame = false;
+        } else if (isFirstGame) {
             goesFirst = Aggregates.random(game.getPlayers());
         } else {
             for (Player p : game.getPlayers()) {

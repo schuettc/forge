@@ -21,6 +21,8 @@ public class GameRules {
     private boolean orderCombatants;
     private LegendRule legendRule = LegendRule.PER_PLAYER;
     private PlaneswalkerUniquenessRule planeswalkerUniquenessRule = PlaneswalkerUniquenessRule.OFF;
+    // the index (in game.getPlayers()) of the player who chooses play or draw in a fresh game, as the loser of the last game would; -1 is off
+    private int startingPlayerChooser = -1;
     private boolean combatDamageUsesStack;
     private int poisonCountersToLose = 10; // is commonly 10, but turns into 15 for 2HG
     private int gamesPerMatch = 3;
@@ -82,6 +84,14 @@ public class GameRules {
     }
     public void setCombatDamageOnStack(final boolean onStack) {
         this.combatDamageUsesStack = onStack;
+    }
+
+    /** A fresh game where this player (by index in the game's players) chooses to play or draw, as if they had lost the last game, in place of the coin toss; -1 (the default) leaves the coin toss. */
+    public int getStartingPlayerChooser() {
+        return startingPlayerChooser;
+    }
+    public void setStartingPlayerChooser(final int playerIndex) {
+        this.startingPlayerChooser = playerIndex;
     }
 
     public int getPoisonCountersToLose() {
