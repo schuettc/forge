@@ -1234,7 +1234,7 @@ public class ComputerUtilMana {
         // a mana ability that discards the hand (Lion's Eye Diamond) is not for paying a spell while the hand holds the
         // finisher or the engine of a storm deck: it was cracked with Tendrils of Agony in hand and the kill was gone
         if (ma != sa && ma.getPayCosts() != null && ma.getPayCosts().hasSpecificCostType(forge.game.cost.CostDiscard.class)
-                && ai.getController() instanceof PlayerControllerAi
+                && ai.getController() instanceof PlayerControllerAi pc && pc.appliesAiManaRules()
                 && forge.ai.simulation.ComboPlan.holdsKillPiece(ai)) {
             return false;
         }
@@ -1341,7 +1341,7 @@ public class ComputerUtilMana {
     // for the future spell to be cast in another phase. However, if the spell ability that is
     // being considered for casting is high priority, then mana source reservation will be ignored.
     private static boolean isManaSourceReserved(Player ai, Card sourceCard) {
-        if (!(ai.getController() instanceof PlayerControllerAi)) {
+        if (!(ai.getController() instanceof PlayerControllerAi pc) || !pc.appliesAiManaRules()) {
             return false;
         }
 

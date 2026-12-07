@@ -79,6 +79,21 @@ public class PlayerControllerAi extends PlayerController {
         return pilotsNonAggroDeck;
     }
 
+    private boolean appliesAiManaRules = true;
+
+    /**
+     * Whether mana checks under this controller apply the AI's own mana rules: no discard-cost mana ability while the
+     * hand holds a kill piece, and mana sources held back for a later spell or main 2. True by default; a host that
+     * runs a person's affordability check under an AI controller (so cost adjustment asks no one) turns it off.
+     */
+    public boolean appliesAiManaRules() {
+        return appliesAiManaRules;
+    }
+
+    public void setAppliesAiManaRules(boolean applies) {
+        appliesAiManaRules = applies;
+    }
+
     public void setupAutoProfile(Deck deck) {
         pilotsNonAggroDeck = deck.getName().contains("Control") || deck.getAverageCMC() > 3;
     }
