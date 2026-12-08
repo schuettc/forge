@@ -15,6 +15,7 @@ public interface IGameEventVisitor<T> {
     T visit(GameEventCardTapped event);
     T visit(GameEventCardStatsChanged event);
     T visit(GameEventCardCounters event);
+    T visit(GameEventCostRevealed event);
     T visit(GameEventCombatChanged event);
     T visit(GameEventCombatEnded event);
     T visit(GameEventCombatUpdate event);
@@ -78,6 +79,7 @@ public interface IGameEventVisitor<T> {
         public T visit(GameEventCardStatsChanged event) { return null; }
         public T visit(GameEventCardCounters event) { return null; }
         public T visit(GameEventCardPhased event) { return null; }
+        public T visit(GameEventCostRevealed event) { return null; }
         public T visit(GameEventCombatChanged event) { return null; }
         public T visit(GameEventCombatEnded event) { return null; }
         public T visit(GameEventCombatUpdate event) { return null; }

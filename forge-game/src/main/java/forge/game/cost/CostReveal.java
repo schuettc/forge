@@ -19,6 +19,7 @@ package forge.game.cost;
 
 import forge.game.GameLogEntryType;
 import forge.game.event.GameEventAddLog;
+import forge.game.event.GameEventCostRevealed;
 import forge.game.card.*;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
@@ -139,6 +140,7 @@ public class CostReveal extends CostPartWithList {
 
     @Override
     protected Card doPayment(Player payer, SpellAbility ability, Card targetCard, final boolean effect) {
+        targetCard.getGame().fireEvent(new GameEventCostRevealed(payer, new CardCollection(targetCard), ability));
         targetCard.getGame().getAction().reveal(new CardCollection(targetCard), payer);
         StringBuilder sb = new StringBuilder();
         sb.append(ability.getActivatingPlayer());
@@ -160,6 +162,7 @@ public class CostReveal extends CostPartWithList {
 
     @Override
     protected CardCollectionView doListPayment(Player payer, SpellAbility ability, CardCollectionView targetCards, final boolean effect) {
+        ability.getActivatingPlayer().getGame().fireEvent(new GameEventCostRevealed(payer, targetCards, ability));
         ability.getActivatingPlayer().getGame().getAction().reveal(targetCards, payer);
         return targetCards;
     }
