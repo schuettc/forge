@@ -79,6 +79,10 @@ public class Match {
 
     public void startGame(final Game game, Runnable startGameHook) {
         prepareAllZones(game);
+        if (rules.getLibrariesReady() != null) {
+            // timewalk's stacked deals: the libraries are shuffled; lay the stack on top before the opening draw
+            rules.getLibrariesReady().accept(game);
+        }
         if (rules.useAnte()) {  // Deciding which cards go to ante
             Multimap<Player, Card> list = game.chooseCardsForAnte(rules.getMatchAnteRarity(), rules.getAnteIncludeBasicLands());
             for (Entry<Player, Card> kv : list.entries()) {
