@@ -2444,7 +2444,8 @@ public class GameAction {
                 }
             }
 
-            if (game.getRules().getGameType() != GameType.Puzzle) {
+            // timewalk's stacked deals skip the mulligans, as a puzzle does
+            if (game.getRules().getGameType() != GameType.Puzzle && !game.getRules().isSkipMulligans()) {
                 new MulliganService(first).perform();
             }
             if (game.isGameOver()) { break; } // conceded during "mulligan" prompt
@@ -2516,6 +2517,11 @@ public class GameAction {
         }
 
         boolean isFirstGame = lastGameOutcome == null;
+        int fixed = game.getRules().getStartingPlayer();
+        if (isFirstGame && fixed >= 0 && fixed < game.getPlayers().size()) {
+            // timewalk's stacked deals: the stack names who plays first, with no coin toss and no choice
+            return game.getPlayers().get(fixed);
+        }
         int chooser = game.getRules().getStartingPlayerChooser();
         if (isFirstGame && chooser >= 0 && chooser < game.getPlayers().size()) {
             // a game of a match run outside Forge: the named player lost the last game and chooses, with no coin toss

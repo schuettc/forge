@@ -2,6 +2,7 @@ package forge.game;
 
 import java.util.EnumSet;
 import java.util.Set;
+import java.util.function.Consumer;
 
 public class GameRules {
     public enum LegendRule {
@@ -23,6 +24,12 @@ public class GameRules {
     private PlaneswalkerUniquenessRule planeswalkerUniquenessRule = PlaneswalkerUniquenessRule.OFF;
     // the index (in game.getPlayers()) of the player who chooses play or draw in a fresh game, as the loser of the last game would; -1 is off
     private int startingPlayerChooser = -1;
+    // timewalk's stacked deals: run once the libraries are shuffled, before the opening draw; null is off
+    private Consumer<Game> librariesReady;
+    // timewalk's stacked deals: the index (in game.getPlayers()) of the player who plays first in a fresh game, with no coin toss or choice; -1 is off
+    private int startingPlayer = -1;
+    // timewalk's stacked deals: nobody mulligans, as in a puzzle
+    private boolean skipMulligans;
     private boolean combatDamageUsesStack;
     private int poisonCountersToLose = 10; // is commonly 10, but turns into 15 for 2HG
     private int gamesPerMatch = 3;
@@ -92,6 +99,30 @@ public class GameRules {
     }
     public void setStartingPlayerChooser(final int playerIndex) {
         this.startingPlayerChooser = playerIndex;
+    }
+
+    /** timewalk's stacked deals: run by Match.startGame right after the libraries are shuffled (prepareAllZones), before ante and the opening draw; null (the default) runs nothing. */
+    public Consumer<Game> getLibrariesReady() {
+        return librariesReady;
+    }
+    public void setLibrariesReady(final Consumer<Game> hook) {
+        this.librariesReady = hook;
+    }
+
+    /** timewalk's stacked deals: in a fresh game this player (by index in the game's players) plays first, with no coin toss and no play-or-draw choice; -1 (the default) leaves the coin toss and the chooser. */
+    public int getStartingPlayer() {
+        return startingPlayer;
+    }
+    public void setStartingPlayer(final int playerIndex) {
+        this.startingPlayer = playerIndex;
+    }
+
+    /** timewalk's stacked deals: true skips the mulligan step, as a puzzle game does; false (the default) leaves it. */
+    public boolean isSkipMulligans() {
+        return skipMulligans;
+    }
+    public void setSkipMulligans(final boolean skip) {
+        this.skipMulligans = skip;
     }
 
     public int getPoisonCountersToLose() {
