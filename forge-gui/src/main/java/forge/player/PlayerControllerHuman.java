@@ -1948,7 +1948,10 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
 
     @Override
     public void notifyOfValue(final SpellAbility sa, final GameObject realtedTarget, final String value) {
-        getGame().getUndoManager().barrier("Information revealed");
+        // a mana ability's value (the colour its controller chose) reveals nothing hidden, so it stays undoable
+        if (sa == null || !sa.isManaAbility()) {
+            getGame().getUndoManager().barrier("Information revealed");
+        }
         yieldController.maybeInterruptOnReveal();
         final String message = MessageUtil.formatNotificationMessage(sa, player, realtedTarget, value);
         if (sa != null && sa.isManaAbility()) {
