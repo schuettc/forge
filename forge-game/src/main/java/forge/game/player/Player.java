@@ -1701,6 +1701,10 @@ public class Player extends GameEntity implements Comparable<Player> {
         // LKI from before the move remembers the zone the land is played from
         final Card playedLKI = CardCopyService.getLKICopy(land);
 
+        // announce the play (and play a sound) before the land enters, so the log reads the play before its enters
+        // effects (Gilt-Leaf Palace's "As it enters, you may reveal an Elf card")
+        game.fireEvent(new GameEventLandPlayed(PlayerView.get(this), CardView.get(land)));
+
         game.copyLastState();
         final Card c = game.getAction().moveTo(getZone(ZoneType.Battlefield), land, cause);
         game.updateLastStateForCard(c);
@@ -1712,9 +1716,6 @@ public class Player extends GameEntity implements Comparable<Player> {
 
         game.getStack().unfreezeStack();
         addLandPlayedThisTurn();
-
-        // play a sound
-        game.fireEvent(new GameEventLandPlayed(PlayerView.get(this), CardView.get(c)));
 
         return c;
     }
