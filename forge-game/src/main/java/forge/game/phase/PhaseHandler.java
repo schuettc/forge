@@ -311,7 +311,7 @@ public class PhaseHandler implements IHasForgeLog {
         boolean skipped = false;
 
         game.getTriggerHandler().resetActiveTriggers();
-        game.getUndoManager().barrier("Phase Begin.");
+        game.getUndoManager().phaseBegin(phase);
         if (isSkippingPhase(phase)) {
             skipped = true;
             givePriorityToPlayer = false;

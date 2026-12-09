@@ -4,11 +4,14 @@ import forge.game.Game;
 import forge.game.event.GameEventCardStatsChanged;
 import forge.game.event.GameEventPlayerStatsChanged;
 import forge.game.event.GameEventSnapshotRestored;
+import forge.game.phase.PhaseType;
 import forge.game.player.Player;
 import forge.util.MyRandom;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.List;
 
 public final class UndoManager {
     private final GameMemento.Recorder recorder = new GameMemento.Recorder();
@@ -20,13 +23,16 @@ public final class UndoManager {
     /** OFF: nothing is recorded (no cost). SINGLE_STEP: one undo, then act again. FREE: chain back until a barrier. */
     public enum Mode { OFF, SINGLE_STEP, FREE }
     public static final boolean OWN_TURN_ONLY = false;
-    private record Entry(GameMemento memento, int logSize) {}
+    private record Entry(GameMemento memento, int logSize, int turn, PhaseType phase) {}
 
     private final Deque<Entry> stack = new ArrayDeque<>();   // newest first
     private long randomMark = MyRandom.callCount();
     private boolean justRestored;
-    private volatile boolean requested;
+    /** Steps the player asked to go back (0: no request), restored by the game thread. */
+    private volatile int requested;
     private String barrierReason;
+    /** See {@link #keepFor}. */
+    private Player keptPlayer;
     private Mode mode = Mode.FREE;
     /** The player whose priority prompts the stack was recorded for. Only they may undo. */
     private Player owner;
@@ -152,17 +158,76 @@ public final class UndoManager {
         barrierReason = m == Mode.OFF ? "Undo is off" : null;
         if (m == Mode.OFF) { resetRecorder = true; }   // the game thread frees the registry at its next checkpoint
     }
+    /**
+     * Keeps {@code p}'s history across what gives them nothing new, for a table where the other seats are also
+     * prompted as humans (timewalk's board): other players' prompts record and clear nothing, only the turn's first
+     * step ends it, and {@code p} looking at or shuffling their own library does not. Null (the default) is Forge's
+     * usual undo. Game thread.
+     */
+    public synchronized void keepFor(Player p) {
+        keptPlayer = p;
+        if (p == null) { return; }
+        if (owner != null && owner != p) {
+            stack.clear();
+            barrierReason = "Another player had priority";
+            justRestored = false;
+        }
+        owner = p;      // fixed, so the other players' actions are never "the owner's" ("Opponent acted" still fires)
+    }
+    public synchronized Player keptPlayer() { return keptPlayer; }
+
+    /** True if the history is kept for {@code p}. */
+    public synchronized boolean isKeptPlayer(Player p) { return keptPlayer != null && keptPlayer == p; }
+
+    /** Where an entry was recorded: the turn number and the phase or step of its priority prompt. */
+    public record Step(int turn, PhaseType phase) {}
+
+    /**
+     * The history, newest first: element 0 is the current prompt's own checkpoint and {@code undo(game, n)} restores
+     * element n. Empty when there is nothing recorded.
+     */
+    public synchronized List<Step> entries() {
+        final List<Step> out = new ArrayList<>(stack.size());
+        for (Entry e : stack) { out.add(new Step(e.turn(), e.phase())); }
+        return out;
+    }
+
+    /** At the start of a phase or step. With a kept player only the turn's first step ends the history. */
+    public void phaseBegin(PhaseType phase) {
+        synchronized (this) {
+            if (keptPlayer != null && phase != PhaseType.UNTAP) { return; }
+        }
+        barrier("Phase Begin.");
+    }
+
+    /** {@link #barrier}, unless the cards concerned belong to the kept player (they see nothing they couldn't). */
+    public void barrierUnlessKept(Player cardsOwner, String why) {
+        if (isKeptPlayer(cardsOwner)) { return; }
+        barrier(why);
+    }
+
+    /**
+     * The kept player's shuffle of their own library used {@code draws} random draws: they put the library back on
+     * undo, so they are not the kind of randomness that must end the history.
+     */
+    public synchronized void excuseRandomDraws(long draws) { randomMark += draws; }
     public synchronized int depth() { return Math.max(0, stack.size() - 1); }
 
     /** True if {@code p} is the player whose actions are currently recorded (or nobody is recorded yet). */
-    public synchronized boolean isOwner(Player p) { return owner == null || owner == p; }
+    public synchronized boolean isOwner(Player p) {
+        if (keptPlayer != null) { return keptPlayer == p; }
+        return owner == null || owner == p;
+    }
 
     /** Game thread, right before {@code who} (a human, local or remote) is shown a priority prompt. */
     public void checkpoint(Game game, Player who) {
         synchronized (this) {
-            requested = false;
+            requested = 0;
             if (resetRecorder) { resetRecorder = false; recorder.reset(); }
             if (mode == Mode.OFF) { return; }
+            // Another player's prompt while one player's history is kept: leave the stack, the recorder and the
+            // randomness mark alone, so the next capture for the kept player diffs from their last one.
+            if (keptPlayer != null && who != keptPlayer) { return; }
             if (owner != null && owner != who) {      // another human is now acting: their history is not ours to rewind
                 stack.clear();
                 barrierReason = "Another player had priority";
@@ -204,7 +269,8 @@ public final class UndoManager {
         try {
             final GameMemento m = recorder.capture(game);   // slow part, no lock held
             lastObjects = m.objectCount();
-            entry = new Entry(m, game.getGameLog().size());
+            final var ph = game.getPhaseHandler();
+            entry = new Entry(m, game.getGameLog().size(), ph.getTurn(), ph.getPhase());
             lowMemorySkips = 0;
         } catch (final OutOfMemoryError ex) {
             dropHistory("Low memory");
@@ -299,24 +365,36 @@ public final class UndoManager {
         barrierReason = why;
     }
 
-    public synchronized boolean canUndo(Player who) { return isOwner(who) && canUndo(); }
-    public synchronized boolean canUndo() { return mode != Mode.OFF && stack.size() >= 2 && (!LIMITED || undosLeft > 0); }
+    public synchronized boolean canUndo(Player who) { return canUndo(who, 1); }
+    public synchronized boolean canUndo() { return canUndo(1); }
+    /** True if {@code who} may go {@code n} steps back. */
+    public synchronized boolean canUndo(Player who, int n) { return isOwner(who) && canUndo(n); }
+    private boolean canUndo(int n) {
+        return mode != Mode.OFF && n >= 1 && stack.size() >= n + 1 && (!LIMITED || undosLeft >= n);
+    }
     public synchronized int undosLeft() { return LIMITED ? undosLeft : 0; }   // 0 = no count shown on the button
     public synchronized String whyNot() {
         if (canUndo()) return null;
         if (mode == Mode.OFF) return "Undo is off";
         return stack.size() >= 2 ? "No undos left this phase" : barrierReason;
     }
-    public void    requestUndo()  { requested = true; }
-    public boolean consumeRequest(){ boolean r = requested; requested = false; return r; }
+    public void    requestUndo()  { requestUndo(1); }
+    /** Any thread: asks the game thread to go {@code n} steps back at the prompt being shown. */
+    public void    requestUndo(int n) { requested = n; }
+    public boolean consumeRequest(){ return consumeRequestedSteps() > 0; }
+    /** Game thread: the steps asked for since the prompt was shown (0: none), clearing the request. */
+    public int     consumeRequestedSteps() { int r = requested; requested = 0; return r; }
 
     /** Game thread. Drops the current prompt's checkpoint, restores the previous one. */
-    public boolean undo(Game game) {
+    public boolean undo(Game game) { return undo(game, 1); }
+
+    /** Game thread. Drops the current prompt's checkpoint and the {@code n - 1} before it, restores the one before those. */
+    public boolean undo(Game game, int n) {
         Entry target;
         synchronized (this) {
-            if (!canUndo()) return false;
-            stack.pop();
-            if (LIMITED) undosLeft--;
+            if (!canUndo(n)) return false;
+            for (int i = 0; i < n; i++) { stack.pop(); }
+            if (LIMITED) undosLeft -= n;
             target = stack.peek();
             if (mode == Mode.SINGLE_STEP) {          // forget everything older than the state we are restoring
                 stack.clear();
