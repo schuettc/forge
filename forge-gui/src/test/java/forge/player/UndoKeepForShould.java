@@ -43,7 +43,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * calling {@link UndoManager#checkpoint} where {@code chooseSpellAbilityToPlay} would, since a real priority prompt
  * waits for input.
  */
-public class UndoKeepForTest {
+public class UndoKeepForShould {
 
     /**
      * Two seats driven by {@link PlayerControllerHuman}, as on timewalk's board. Like {@link HumanControlledGame}, but
