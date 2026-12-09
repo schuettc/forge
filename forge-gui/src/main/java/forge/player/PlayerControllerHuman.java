@@ -948,7 +948,8 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
     }
 
     protected void reveal(final CardCollectionView cards, final ZoneType zone, final PlayerView owner, String message, boolean addSuffix) {
-        getGame().getUndoManager().barrier("Information revealed");
+        // the kept player's own cards (a search of their library) show them nothing they could not take back
+        getGame().getUndoManager().barrierUnlessKept(owner == null ? null : getGame().getPlayer(owner), "Information revealed");
         yieldController.maybeInterruptOnReveal();
         if (StringUtils.isBlank(message)) {
             message = localizer.getMessage("lblLookCardInPlayerZone", "{player's}", zone.getTranslatedName().toLowerCase());
@@ -1011,7 +1012,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
 
     @Override
     public ImmutablePair<CardCollection, CardCollection> arrangeForScry(final CardCollection topN) {
-        getGame().getUndoManager().barrier("Scry");
+        getGame().getUndoManager().barrierUnlessKept(player, "Scry");
         final ImmutablePair<CardCollection, CardCollection> remembered = macros().consumeRememberedScry(topN);
         if (remembered != null) {
             return remembered;
@@ -1061,7 +1062,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
 
     @Override
     public ImmutablePair<CardCollection, CardCollection> arrangeForSurveil(final CardCollection topN) {
-        getGame().getUndoManager().barrier("Surveil");
+        getGame().getUndoManager().barrierUnlessKept(player, "Surveil");
         CardCollection toGrave = null;
         CardCollection toTop = null;
 
@@ -1776,8 +1777,9 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         final InputPassPriority defaultInput = new InputPassPriority(this);
         defaultInput.showAndWait();
         netLog.trace("InputPassPriority returned for player {}, chosenSa={}", player.getName(), defaultInput.getChosenSa());
-        if (undo.consumeRequest()) {            // restore on the GAME thread, not the EDT
-            undo.undo(getGame());
+        final int undoSteps = undo.consumeRequestedSteps();
+        if (undoSteps > 0) {                    // restore on the GAME thread, not the EDT
+            undo.undo(getGame(), undoSteps);
             return Collections.emptyList();     // mainLoopStep just prompts again
         }
         return defaultInput.getChosenSa();
@@ -2819,8 +2821,13 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
     }
 
     public boolean canUndoLastAction() {
+        return canUndo(1);
+    }
+
+    /** True if this player, at their priority prompt, may go {@code n} steps back. */
+    public boolean canUndo(final int n) {
         if (getGame().getPhaseHandler().getPriorityPlayer() != player) return false;
-        return getGame().getUndoManager().canUndo(player) && inputQueue.getInput() instanceof InputPassPriority;
+        return getGame().getUndoManager().canUndo(player, n) && inputQueue.getInput() instanceof InputPassPriority;
     }
 
     @Override
@@ -2830,9 +2837,14 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
 
     /** Asks the game thread to rewind to the previous priority prompt; the actual restore happens in chooseSpellAbilityToPlay. */
     public boolean tryUndoLastAction() {
-        if (!canUndoLastAction()) return false;
+        return tryUndo(1);
+    }
+
+    /** Asks the game thread to rewind {@code n} priority prompts in one restore; see {@link #tryUndoLastAction}. */
+    public boolean tryUndo(final int n) {
+        if (!canUndo(n)) return false;
         if (!(inputQueue.getInput() instanceof InputPassPriority inp)) return false;
-        getGame().getUndoManager().requestUndo();
+        getGame().getUndoManager().requestUndo(n);
         inp.restartPrompt();
         return true;
     }

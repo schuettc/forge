@@ -1,0 +1,319 @@
+package forge.player;
+
+import com.google.common.collect.Lists;
+import forge.LobbyPlayer;
+import forge.deck.Deck;
+import forge.game.GameRules;
+import forge.game.GameType;
+import forge.game.Match;
+import forge.game.player.RegisteredPlayer;
+import forge.gui.interfaces.FakeGuiGame;
+import forge.localinstance.properties.ForgePreferences.FPref;
+import forge.util.Lang;
+import forge.util.Localizer;
+import forge.card.CardRarity;
+import forge.card.CardRules;
+import forge.game.card.CardFactory;
+import forge.item.PaperCard;
+import forge.game.Game;
+import forge.game.card.Card;
+import forge.game.card.CardCollection;
+import forge.game.phase.PhaseHandler;
+import forge.game.phase.PhaseType;
+import forge.game.player.Player;
+import forge.game.spellability.SpellAbility;
+import forge.game.undo.UndoManager;
+import forge.game.zone.ZoneType;
+import org.testng.annotations.Test;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * {@link UndoManager#keepFor}: one player's undo history survives what gives them nothing new (the other player's
+ * passes, a new step of the turn, their own library), and still ends at what does (the other player acting, a drawn
+ * card, the other player's hidden cards, the turn's end).
+ * <p>
+ * Here and not in forge-game: a {@link Game} needs player controllers, and forge-game has none to build one with,
+ * while the reveal, scry and surveil barriers live in {@link PlayerControllerHuman}. The undo stack is driven by
+ * calling {@link UndoManager#checkpoint} where {@code chooseSpellAbilityToPlay} would, since a real priority prompt
+ * waits for input.
+ */
+public class UndoKeepForTest {
+
+    /**
+     * Two seats driven by {@link PlayerControllerHuman}, as on timewalk's board. Like {@link HumanControlledGame}, but
+     * its controllers read no preferences (which would need FModel) when a library changes or a card is revealed.
+     */
+    private static final class Table {
+        final Game game;
+        final Player human;
+        final Player opponent;
+        final PlayerControllerHuman controller;
+
+        Table(final boolean opponentActsOnce) {
+            Localizer.getInstance().initialize("en-US", "res/languages/");
+            Lang.createInstance("en-US");
+            final List<RegisteredPlayer> players = Lists.newArrayList(
+                    new RegisteredPlayer(new Deck()).setPlayer(seat("Human", false)),
+                    new RegisteredPlayer(new Deck()).setPlayer(seat("Opponent", opponentActsOnce)));
+            final GameRules rules = new GameRules(GameType.Constructed);
+            game = new Game(players, rules, new Match(rules, players, "Test"));
+            human = game.getPlayers().get(0);
+            opponent = game.getPlayers().get(1);
+            controller = (PlayerControllerHuman) human.getController();
+            for (final Player p : game.getPlayers()) {
+                final PlayerControllerHuman c = (PlayerControllerHuman) p.getController();
+                c.setGui(new FakeGuiGame().asGui());
+                c.getYieldController().setPref(FPref.YIELD_INTERRUPT_ON_REVEAL, "false");
+            }
+        }
+
+        Card card(final Player owner, final String name, final String... scriptLines) {
+            return makeCard(game, owner, name, scriptLines);
+        }
+    }
+
+    private static Card makeCard(final Game game, final Player owner, final String name, final String... scriptLines) {
+        final List<String> script = Lists.newArrayList("Name:" + name, "ManaCost:1");
+        script.addAll(List.of(scriptLines));
+        final PaperCard paperCard = new PaperCard(CardRules.fromScript(script), "", CardRarity.Common);
+        return CardFactory.getCard(paperCard, owner, game);
+    }
+
+    private static UndoManager undo(final Table g) {
+        return g.game.getUndoManager();
+    }
+
+    /** A game whose undo history is kept for the human, at the human's first main phase of turn 3. */
+    private static Table keptGame() {
+        return keptGame(false);
+    }
+
+    private static Table keptGame(final boolean opponentActsOnce) {
+        final Table g = new Table(opponentActsOnce);
+        g.game.getPhaseHandler().devModeSet(PhaseType.MAIN1, g.human, 3);
+        undo(g).keepFor(g.human);
+        return g;
+    }
+
+    private static void life(final Player p, final int n) {
+        p.setLife(n, null);
+    }
+
+    private static void phaseBegins(final Game game, final PhaseType phase) throws Exception {
+        final PhaseHandler ph = game.getPhaseHandler();
+        ph.devModeSet(phase, ph.getPlayerTurn(), false, ph.getTurn());
+        call(ph, "onPhaseBegin");
+    }
+
+    private static void call(final PhaseHandler ph, final String name) throws Exception {
+        final Method m = PhaseHandler.class.getDeclaredMethod(name);
+        m.setAccessible(true);
+        m.invoke(ph);
+    }
+
+    private static List<Card> library(final Table g, final Player owner, final int n) {
+        final List<Card> cards = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            final Card c = g.card(owner, "Land " + owner.getName() + " " + i, "Types:Land");
+            owner.getZone(ZoneType.Library).add(c);
+            cards.add(c);
+        }
+        return cards;
+    }
+
+    @Test
+    public void withoutTheSwitchAnotherPlayersPromptEndsTheHistory() {
+        final Table g = new Table(false);
+        final UndoManager um = undo(g);
+        um.checkpoint(g.game, g.human);
+        life(g.human, 18);
+        um.checkpoint(g.game, g.human);
+        assertThat(um.canUndo(g.human)).isTrue();
+
+        um.checkpoint(g.game, g.opponent);
+
+        assertThat(um.canUndo(g.human)).isFalse();
+        assertThat(um.keptPlayer()).isNull();
+    }
+
+    @Test
+    public void historySurvivesTheOtherPlayersPass() {
+        final Table g = keptGame();
+        final UndoManager um = undo(g);
+        um.checkpoint(g.game, g.human);
+        life(g.human, 18);
+        um.checkpoint(g.game, g.opponent);       // the other seat is asked, and passes
+        life(g.human, 17);                        // e.g. the human's spell resolves
+        um.checkpoint(g.game, g.human);
+
+        assertThat(um.canUndo(g.human)).isTrue();
+        assertThat(um.depth()).isEqualTo(1);       // the other player's prompt recorded no step of its own
+        assertThat(um.canUndo(g.opponent)).isFalse();
+        assertThat(um.undo(g.game)).isTrue();
+        assertThat(g.human.getLife()).isEqualTo(20);
+    }
+
+    @Test
+    public void historySurvivesANewStepWithinTheTurnAndEntriesKnowTheirPhase() throws Exception {
+        final Table g = keptGame();
+        final UndoManager um = undo(g);
+        um.checkpoint(g.game, g.human);
+        life(g.human, 18);
+        phaseBegins(g.game, PhaseType.MAIN2);
+        um.checkpoint(g.game, g.human);
+
+        assertThat(um.canUndo(g.human)).isTrue();
+        assertThat(um.entries()).containsExactly(
+                new UndoManager.Step(3, PhaseType.MAIN2),
+                new UndoManager.Step(3, PhaseType.MAIN1));
+        assertThat(um.undo(g.game)).isTrue();
+        assertThat(g.human.getLife()).isEqualTo(20);
+        assertThat(g.game.getPhaseHandler().getPhase()).isEqualTo(PhaseType.MAIN1);
+    }
+
+    @Test
+    public void historySurvivesASearchAndShuffleOfTheirOwnLibrary() {
+        final Table g = keptGame();
+        final UndoManager um = undo(g);
+        final List<Card> lib = library(g, g.human, 5);
+        um.checkpoint(g.game, g.human);
+
+        // a fetch: look through the library, take a land, shuffle
+        g.controller.reveal(new CardCollection(lib), ZoneType.Library, g.human, "", false);
+        g.game.getAction().moveToHand(lib.get(2), null);
+        g.human.shuffle(null);
+        um.checkpoint(g.game, g.human);
+
+        assertThat(um.canUndo(g.human)).as(String.valueOf(um.whyNot())).isTrue();
+        assertThat(um.undo(g.game)).isTrue();
+        assertThat(g.human.getCardsIn(ZoneType.Library)).containsExactlyElementsOf(lib);
+        assertThat(g.human.getCardsIn(ZoneType.Hand)).isEmpty();
+    }
+
+    @Test
+    public void undoSeveralStepsRestoresThatFarBackInOneGo() {
+        final Table g = keptGame();
+        final UndoManager um = undo(g);
+        um.checkpoint(g.game, g.human);
+        for (int life = 19; life >= 17; life--) {
+            life(g.human, life);
+            um.checkpoint(g.game, g.human);
+        }
+        assertThat(um.canUndo(g.human, 3)).isTrue();
+        assertThat(um.canUndo(g.human, 4)).isFalse();
+
+        assertThat(um.undo(g.game, 3)).isTrue();
+
+        assertThat(g.human.getLife()).isEqualTo(20);
+        assertThat(um.depth()).isZero();
+    }
+
+    @Test
+    public void historyEndsWhenTheOtherPlayerActs() throws Exception {
+        final Table g = keptGame(true);
+        final UndoManager um = undo(g);
+        um.checkpoint(g.game, g.human);
+        life(g.human, 18);
+        um.checkpoint(g.game, g.human);
+        assertThat(um.canUndo(g.human)).isTrue();
+
+        final PhaseHandler ph = g.game.getPhaseHandler();
+        final Field give = PhaseHandler.class.getDeclaredField("givePriorityToPlayer");
+        give.setAccessible(true);
+        give.setBoolean(ph, true);               // as after the step began with priority given
+        ph.setPriority(g.opponent);
+        ph.mainLoopStep();                        // the other seat casts something, then passes
+
+        assertThat(um.canUndo(g.human)).isFalse();
+        assertThat(um.whyNot()).isEqualTo("Opponent acted");
+    }
+
+    @Test
+    public void historyEndsWhenACardIsDrawn() {
+        final Table g = keptGame();
+        final UndoManager um = undo(g);
+        library(g, g.human, 2);
+        um.checkpoint(g.game, g.human);
+        life(g.human, 18);
+        um.checkpoint(g.game, g.human);
+
+        g.human.drawCard();
+
+        assertThat(um.canUndo(g.human)).isFalse();
+        assertThat(um.whyNot()).isEqualTo("Card drawn");
+    }
+
+    @Test
+    public void historyEndsWhenTheOtherPlayersCardsAreRevealed() {
+        final Table g = keptGame();
+        final UndoManager um = undo(g);
+        final List<Card> theirs = library(g, g.opponent, 2);
+        um.checkpoint(g.game, g.human);
+        life(g.human, 18);
+        um.checkpoint(g.game, g.human);
+
+        g.controller.reveal(new CardCollection(theirs), ZoneType.Library, g.opponent, "", false);
+
+        assertThat(um.canUndo(g.human)).isFalse();
+        assertThat(um.whyNot()).isEqualTo("Information revealed");
+    }
+
+    @Test
+    public void historyEndsWhenTheTurnEnds() throws Exception {
+        final Table g = keptGame();
+        final UndoManager um = undo(g);
+        um.checkpoint(g.game, g.human);
+        life(g.human, 18);
+        um.checkpoint(g.game, g.human);
+
+        final PhaseHandler ph = g.game.getPhaseHandler();
+        ph.devModeSet(PhaseType.CLEANUP, g.human, false, 3);
+        call(ph, "onPhaseEnd");
+
+        assertThat(um.canUndo(g.human)).isFalse();
+        assertThat(um.whyNot()).isEqualTo("Turn Ended.");
+    }
+
+    /**
+     * A seat whose controller orders no zone (no preferences read); with {@code actsOnce}, asked for priority it
+     * casts one spell (which does nothing) and then passes.
+     */
+    private static LobbyPlayer seat(final String name, final boolean actsOnce) {
+        return new LobbyPlayerHuman(name) {
+            @Override
+            public Player createIngamePlayer(final Game game, final int id) {
+                final Player player = new Player(getName(), game, id);
+                player.setFirstController(new PlayerControllerHuman(game, player, this) {
+                    private boolean acted;
+
+                    @Override
+                    public boolean isOrderedZone() {
+                        return false;
+                    }
+
+                    @Override
+                    public List<SpellAbility> chooseSpellAbilityToPlay() {
+                        if (!actsOnce || acted) {
+                            return null;
+                        }
+                        acted = true;
+                        final Card c = makeCard(game, player, "Bolt", "Types:Instant", "A:SP$ Pump | SpellDescription$ No effect.");
+                        return List.of(c.getFirstSpellAbility());
+                    }
+
+                    @Override
+                    public boolean playChosenSpellAbility(final SpellAbility sa) {
+                        return false;
+                    }
+                });
+                return player;
+            }
+        };
+    }
+}
