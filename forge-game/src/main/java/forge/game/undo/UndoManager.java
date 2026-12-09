@@ -33,6 +33,22 @@ public final class UndoManager {
     private String barrierReason;
     /** See {@link #keepFor}. */
     private Player keptPlayer;
+    /**
+     * While a player is kept, the other seat's own short history: Forge's usual undo for whoever else holds priority,
+     * dropped whenever the kept player is prompted. Its mementos sit on the same recorder chain, after the kept
+     * player's newest one, so the kept player's restores walk through them.
+     */
+    private final Deque<Entry> otherStack = new ArrayDeque<>();   // newest first
+    private Player otherOwner;
+    private long otherRandomMark;
+    private boolean otherJustRestored;
+    private String otherBarrierReason;
+    /** The other seat captured onto the chain since the kept player's newest memento was the recorder's latest. */
+    private boolean otherCapturedSinceKept;
+    /** Heap of the other seat's dropped mementos that still link the kept player's history to the recorder. */
+    private long bridgeBytes;
+    /** Who was last shown a priority prompt: the history the player-less queries and undo(game, n) are about. */
+    private Player lastPrompted;
     private Mode mode = Mode.FREE;
     /** The player whose priority prompts the stack was recorded for. Only they may undo. */
     private Player owner;
@@ -118,6 +134,7 @@ public final class UndoManager {
         stack.clear();
         barrierReason = why;
         justRestored = false;
+        clearOther(why);
         recorder.reset();
         lowMemorySkips = 0;
     }
@@ -127,6 +144,7 @@ public final class UndoManager {
         stack.clear();
         barrierReason = why;
         justRestored = false;
+        clearOther(why);
         recorder.detach();
         if (recorder.liveBytes() > 0) {
             if (++lowMemorySkips >= MAX_BASELINE_REUSE_SKIPS) {
@@ -144,6 +162,8 @@ public final class UndoManager {
     private synchronized long retainedBytes() {
         long n = recorder.liveBytes();
         for (Entry e : stack) { n += e.memento().retainedBytes(); }
+        for (Entry e : otherStack) { n += e.memento().retainedBytes(); }
+        if (!stack.isEmpty()) { n += bridgeBytes; }
         return n;
     }
 
@@ -156,6 +176,7 @@ public final class UndoManager {
         stack.clear();
         justRestored = false;
         barrierReason = m == Mode.OFF ? "Undo is off" : null;
+        clearOther(barrierReason);
         if (m == Mode.OFF) { resetRecorder = true; }   // the game thread frees the registry at its next checkpoint
     }
     /**
@@ -166,6 +187,8 @@ public final class UndoManager {
      */
     public synchronized void keepFor(Player p) {
         keptPlayer = p;
+        clearOther(null);
+        otherOwner = null;
         if (p == null) { return; }
         if (owner != null && owner != p) {
             stack.clear();
@@ -187,22 +210,26 @@ public final class UndoManager {
      * element n. Empty when there is nothing recorded.
      */
     public synchronized List<Step> entries() {
-        final List<Step> out = new ArrayList<>(stack.size());
-        for (Entry e : stack) { out.add(new Step(e.turn(), e.phase())); }
+        final Deque<Entry> s = otherIsCurrent() ? otherStack : stack;
+        final List<Step> out = new ArrayList<>(s.size());
+        for (Entry e : s) { out.add(new Step(e.turn(), e.phase())); }
         return out;
     }
 
     /** At the start of a phase or step. With a kept player only the turn's first step ends the history. */
     public void phaseBegin(PhaseType phase) {
         synchronized (this) {
-            if (keptPlayer != null && phase != PhaseType.UNTAP) { return; }
+            if (keptPlayer != null && phase != PhaseType.UNTAP) { clearOther("Phase Begin."); return; }
         }
         barrier("Phase Begin.");
     }
 
     /** {@link #barrier}, unless the cards concerned belong to the kept player (they see nothing they couldn't). */
     public void barrierUnlessKept(Player cardsOwner, String why) {
-        if (isKeptPlayer(cardsOwner)) { return; }
+        if (isKeptPlayer(cardsOwner)) {
+            synchronized (this) { clearOther(why); }   // the other seat did see something new
+            return;
+        }
         barrier(why);
     }
 
@@ -211,7 +238,104 @@ public final class UndoManager {
      * undo, so they are not the kind of randomness that must end the history.
      */
     public synchronized void excuseRandomDraws(long draws) { randomMark += draws; }
-    public synchronized int depth() { return Math.max(0, stack.size() - 1); }
+
+    /** Ends the other seat's history. Its mementos stay on the chain while the kept player's history links through them. */
+    private void clearOther(String why) {
+        if (!stack.isEmpty()) {
+            for (Entry e : otherStack) { bridgeBytes += e.memento().retainedBytes(); }
+        }
+        otherStack.clear();
+        otherJustRestored = false;
+        otherBarrierReason = why;
+    }
+
+    /**
+     * After {@code p} chose an action at their priority prompt (cast, activate, play a land). Without a kept player
+     * anyone but the owner acting ends the history. With one, the other seat acting ends only the kept player's
+     * history ("Opponent acted"): it is the other seat's own action, which its own history may take back.
+     */
+    public void actedBy(Player p) {
+        synchronized (this) {
+            if (keptPlayer != null) {
+                if (p != keptPlayer) {
+                    if (!stack.isEmpty()) { debug("'Opponent acted' cleared " + stack.size() + " kept steps"); }
+                    stack.clear();
+                    barrierReason = "Opponent acted";
+                }
+                return;
+            }
+        }
+        if (!isOwner(p)) { barrier("Opponent acted"); }
+    }
+
+    /** True if the player-less queries are about the other seat's history (it was prompted last). */
+    private boolean otherIsCurrent() {
+        return keptPlayer != null && lastPrompted != null && lastPrompted != keptPlayer;
+    }
+
+    /**
+     * Game thread: the other seat's prompt while a player is kept. Forge's usual undo on its own history, captured
+     * onto the same recorder chain (never detaching it while the kept player's history needs it), so the kept player's
+     * restores walk through the other seat's steps and the other seat's restores land after the kept player's newest.
+     */
+    private void otherCheckpoint(Game game, Player who) {
+        synchronized (this) {
+            if (otherOwner != who) {
+                clearOther("Another player had priority");
+                otherOwner = who;
+            }
+            if (otherJustRestored) { otherJustRestored = false; return; }
+            final long r = MyRandom.callCount();
+            if (r != otherRandomMark) {
+                clearOther("randomness used (" + (r - otherRandomMark) + " draws)");
+                otherRandomMark = r;
+            }
+            final int cap = mode == Mode.SINGLE_STEP ? 2 : MAX;
+            while (otherStack.size() >= cap
+                    || (otherStack.size() > 1 && retainedBytes() + recorder.lastDeltaBytes() > MAX_RETAINED_BYTES)) {
+                final Entry dropped = otherStack.removeLast();
+                if (!stack.isEmpty()) { bridgeBytes += dropped.memento().retainedBytes(); }   // still a link
+            }
+            if (!otherStack.isEmpty() && !recorder.isLatest(otherStack.peek().memento())) {
+                clearOther("Undo history was reset");
+            }
+            if (otherStack.isEmpty()) {
+                if (stack.isEmpty()) {
+                    recorder.detach();
+                } else if (!recorder.isLatest(stack.peek().memento()) && !otherCapturedSinceKept) {
+                    // out of step: the kept history no longer leads to the recorder's state, so neither can attach
+                    stack.clear();
+                    barrierReason = "Undo history was reset";
+                    recorder.detach();
+                }
+            }
+        }
+        if (!heapAllows(false)) {
+            synchronized (this) { clearOther("Low memory"); }
+            return;
+        }
+        final Entry entry;
+        try {
+            final GameMemento m = recorder.capture(game);
+            lastObjects = m.objectCount();
+            final var ph = game.getPhaseHandler();
+            entry = new Entry(m, game.getGameLog().size(), ph.getTurn(), ph.getPhase());
+        } catch (final OutOfMemoryError ex) {
+            dropHistory("Low memory");
+            return;
+        } catch (final RuntimeException ex) {
+            System.err.println("Undo snapshot failed, history dropped: " + ex);
+            if (DEBUG) { ex.printStackTrace(); }
+            dropHistory("Undo snapshot failed: " + ex);
+            return;
+        }
+        synchronized (this) {
+            otherStack.push(entry);
+            if (!stack.isEmpty()) { otherCapturedSinceKept = true; }
+            if (otherStack.size() >= 2) { otherBarrierReason = null; }
+        }
+    }
+    public synchronized int depth() { return Math.max(0, (otherIsCurrent() ? otherStack : stack).size() - 1); }
 
     /** True if {@code p} is the player whose actions are currently recorded (or nobody is recorded yet). */
     public synchronized boolean isOwner(Player p) {
@@ -225,9 +349,16 @@ public final class UndoManager {
             requested = 0;
             if (resetRecorder) { resetRecorder = false; recorder.reset(); }
             if (mode == Mode.OFF) { return; }
-            // Another player's prompt while one player's history is kept: leave the stack, the recorder and the
-            // randomness mark alone, so the next capture for the kept player diffs from their last one.
-            if (keptPlayer != null && who != keptPlayer) { return; }
+            lastPrompted = who;
+        }
+        // Another player's prompt while one player's history is kept: it gets a history of its own and the kept
+        // player's stack and randomness mark stay as they are, so the kept player's next capture still attaches.
+        if (keptPlayer != null && who != keptPlayer) { otherCheckpoint(game, who); return; }
+        synchronized (this) {
+            if (keptPlayer != null) {
+                clearOther("The other player had priority");
+                otherOwner = null;
+            }
             if (owner != null && owner != who) {      // another human is now acting: their history is not ours to rewind
                 stack.clear();
                 barrierReason = "Another player had priority";
@@ -251,11 +382,13 @@ public final class UndoManager {
             }
             // The new memento must follow the newest one on the stack. If it does not (the history was cleared, or
             // something is out of step), start a fresh chain instead of attaching a delta to a memento nobody can use.
-            if (!stack.isEmpty() && !recorder.isLatest(stack.peek().memento())) {
+            // (While a player is kept, the other seat's mementos may follow theirs on the chain: still attached.)
+            if (!stack.isEmpty() && !recorder.isLatest(stack.peek().memento())
+                    && !(keptPlayer != null && otherCapturedSinceKept)) {
                 stack.clear();
                 barrierReason = "Undo history was reset";
             }
-            if (stack.isEmpty()) { recorder.detach(); }
+            if (stack.isEmpty()) { recorder.detach(); bridgeBytes = 0; }
         }
 
         if (!heapAllows(false)) {
@@ -285,6 +418,7 @@ public final class UndoManager {
 
         synchronized (this) {
             stack.push(entry);
+            otherCapturedSinceKept = false;
             if (DEBUG) {
                 debug("depth=" + stack.size() + " retained=" + (retainedBytes() >> 20) + "MB of "
                         + (MAX_RETAINED_BYTES >> 20) + "MB, objects=" + lastObjects);
@@ -354,6 +488,7 @@ public final class UndoManager {
             randomMark = MyRandom.callCount();
             stack.clear();                       // whatever a human could undo to is older than this now
             barrierReason = "An action was taken back";
+            clearOther(barrierReason);
         }
         return clean;
     }
@@ -361,6 +496,7 @@ public final class UndoManager {
     /** Anything that reveals hidden info or makes the opponent act. */
     public synchronized void barrier(String why) {
         if (!stack.isEmpty()) { debug("barrier '" + why + "' cleared " + stack.size() + " steps"); }
+        clearOther(why);
         stack.clear();
         barrierReason = why;
     }
@@ -368,15 +504,25 @@ public final class UndoManager {
     public synchronized boolean canUndo(Player who) { return canUndo(who, 1); }
     public synchronized boolean canUndo() { return canUndo(1); }
     /** True if {@code who} may go {@code n} steps back. */
-    public synchronized boolean canUndo(Player who, int n) { return isOwner(who) && canUndo(n); }
-    private boolean canUndo(int n) {
-        return mode != Mode.OFF && n >= 1 && stack.size() >= n + 1 && (!LIMITED || undosLeft >= n);
+    public synchronized boolean canUndo(Player who, int n) {
+        if (keptPlayer != null && who != keptPlayer) { return who == otherOwner && canUndo(otherStack, n); }
+        return isOwner(who) && canUndo(stack, n);
+    }
+    private boolean canUndo(int n) { return canUndo(otherIsCurrent() ? otherStack : stack, n); }
+    private boolean canUndo(Deque<Entry> s, int n) {
+        return mode != Mode.OFF && n >= 1 && s.size() >= n + 1 && (!LIMITED || undosLeft >= n);
     }
     public synchronized int undosLeft() { return LIMITED ? undosLeft : 0; }   // 0 = no count shown on the button
-    public synchronized String whyNot() {
-        if (canUndo()) return null;
+    public synchronized String whyNot() { return whyNot(otherIsCurrent() ? lastPrompted : keptPlayer); }
+    /** Why {@code who} can't undo now, or null if they can; with no kept player, the one history's reason. */
+    public synchronized String whyNot(Player who) {
+        final boolean other = keptPlayer != null && who != keptPlayer;
+        final Deque<Entry> s = other ? otherStack : stack;
+        if (mode != Mode.OFF && s.size() >= 2 && (!LIMITED || undosLeft > 0)) return null;
         if (mode == Mode.OFF) return "Undo is off";
-        return stack.size() >= 2 ? "No undos left this phase" : barrierReason;
+        if (s.size() >= 2) return "No undos left this phase";
+        if (other && who != otherOwner) return "Another player had priority";
+        return other ? otherBarrierReason : barrierReason;
     }
     public void    requestUndo()  { requestUndo(1); }
     /** Any thread: asks the game thread to go {@code n} steps back at the prompt being shown. */
@@ -388,17 +534,23 @@ public final class UndoManager {
     /** Game thread. Drops the current prompt's checkpoint, restores the previous one. */
     public boolean undo(Game game) { return undo(game, 1); }
 
-    /** Game thread. Drops the current prompt's checkpoint and the {@code n - 1} before it, restores the one before those. */
+    /**
+     * Game thread. Drops the current prompt's checkpoint and the {@code n - 1} before it, restores the one before those.
+     * While a player is kept, it is the history of whoever was prompted last: the kept player's or the other seat's.
+     */
     public boolean undo(Game game, int n) {
         Entry target;
+        final boolean other;
         synchronized (this) {
             if (!canUndo(n)) return false;
-            for (int i = 0; i < n; i++) { stack.pop(); }
+            other = otherIsCurrent();
+            final Deque<Entry> s = other ? otherStack : stack;
+            for (int i = 0; i < n; i++) { s.pop(); }
             if (LIMITED) undosLeft -= n;
-            target = stack.peek();
+            target = s.peek();
             if (mode == Mode.SINGLE_STEP) {          // forget everything older than the state we are restoring
-                stack.clear();
-                stack.push(target);
+                s.clear();
+                s.push(target);
             }
         }
         game.fireEvent(new GameEventSnapshotRestored(true));
@@ -407,6 +559,7 @@ public final class UndoManager {
                 stack.clear();
                 barrierReason = "Undo history was lost";
                 justRestored = false;
+                clearOther(barrierReason);
             }
             recorder.reset();
             game.fireEvent(new GameEventSnapshotRestored(false));
@@ -416,8 +569,17 @@ public final class UndoManager {
         if (!target.memento().problems.isEmpty()) System.err.println("Undo problems: " + target.memento().problems);
         refreshViews(game);
         game.fireEvent(new GameEventSnapshotRestored(false));
-        randomMark = MyRandom.callCount();
-        justRestored = true;
+        synchronized (this) {
+            if (other) {
+                // the kept player's mark stays: randomness used since their prompt still counts for them
+                otherRandomMark = MyRandom.callCount();
+                otherJustRestored = true;
+            } else {
+                randomMark = MyRandom.callCount();
+                justRestored = true;
+                otherCapturedSinceKept = false;   // the restored memento is the recorder's latest again
+            }
+        }
         return true;
     }
 

@@ -1196,9 +1196,7 @@ public class PhaseHandler implements IHasForgeLog {
                 }
 
                 // An opponent (AI or remote human) acted: the player now knows something, so no undo past this point
-                if (!game.getUndoManager().isOwner(pPlayerPriority)) {
-                    game.getUndoManager().barrier("Opponent acted");
-                }
+                game.getUndoManager().actedBy(pPlayerPriority);
 
                 if (DEBUG_PHASES) {
                     System.out.print("... " + pPlayerPriority + " plays " + chosenSa);

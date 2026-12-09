@@ -280,6 +280,84 @@ public class UndoKeepForTest {
         assertThat(um.whyNot()).isEqualTo("Turn Ended.");
     }
 
+    // ---- the other seat keeps Forge's usual short history of its own (DCSN3)
+
+    @Test
+    public void theOtherSeatUndoesItsOwnActionWithinItsRunOfPrompts() {
+        final Table g = keptGame();
+        final UndoManager um = undo(g);
+        um.checkpoint(g.game, g.human);
+        um.checkpoint(g.game, g.opponent);
+        um.actedBy(g.opponent);                   // the other seat casts something...
+        life(g.opponent, 15);
+        um.checkpoint(g.game, g.opponent);        // ...and holds priority
+
+        assertThat(um.canUndo(g.opponent)).isTrue();
+        assertThat(um.canUndo(g.human)).isFalse();
+        assertThat(um.whyNot(g.human)).isEqualTo("Opponent acted");
+        assertThat(um.undo(g.game)).isTrue();     // at the other seat's prompt, its own history
+        assertThat(g.opponent.getLife()).isEqualTo(20);
+    }
+
+    @Test
+    public void theOtherSeatsHistoryEndsWhenTheKeptPlayerIsPrompted() {
+        final Table g = keptGame();
+        final UndoManager um = undo(g);
+        um.checkpoint(g.game, g.opponent);
+        life(g.opponent, 15);
+        um.checkpoint(g.game, g.opponent);
+        assertThat(um.canUndo(g.opponent)).isTrue();
+
+        um.checkpoint(g.game, g.human);
+
+        assertThat(um.canUndo(g.opponent)).isFalse();
+    }
+
+    @Test
+    public void theKeptPlayerRestoresPastTheOtherSeatsOwnCheckpoints() {
+        final Table g = keptGame();
+        final UndoManager um = undo(g);
+        um.checkpoint(g.game, g.human);
+        life(g.human, 18);
+        um.checkpoint(g.game, g.opponent);
+        life(g.human, 17);
+        um.checkpoint(g.game, g.opponent);
+        life(g.opponent, 16);
+        um.checkpoint(g.game, g.opponent);
+        um.checkpoint(g.game, g.human);
+
+        assertThat(um.depth()).isEqualTo(1);
+        assertThat(um.undo(g.game)).isTrue();
+        assertThat(g.human.getLife()).isEqualTo(20);
+        assertThat(g.opponent.getLife()).isEqualTo(20);
+    }
+
+    @Test
+    public void anUndoByTheOtherSeatLeavesTheKeptPlayerAbleToRecordAndUndo() {
+        final Table g = keptGame();
+        final UndoManager um = undo(g);
+        um.checkpoint(g.game, g.human);
+        life(g.human, 18);
+        um.checkpoint(g.game, g.human);
+        um.checkpoint(g.game, g.opponent);
+        life(g.opponent, 15);
+        um.checkpoint(g.game, g.opponent);
+        assertThat(um.undo(g.game)).isTrue();     // the other seat takes its step back
+        assertThat(g.opponent.getLife()).isEqualTo(20);
+        um.checkpoint(g.game, g.opponent);        // asked again after its undo
+        um.checkpoint(g.game, g.human);
+
+        assertThat(um.canUndo(g.human, 2)).as(String.valueOf(um.whyNot(g.human))).isTrue();
+        assertThat(um.undo(g.game, 2)).isTrue();
+        assertThat(g.human.getLife()).isEqualTo(20);
+        um.checkpoint(g.game, g.human);           // asked again after the undo
+
+        life(g.human, 19);
+        um.checkpoint(g.game, g.human);
+        assertThat(um.undo(g.game)).isTrue();
+        assertThat(g.human.getLife()).isEqualTo(20);
+    }
+
     /**
      * A seat whose controller orders no zone (no preferences read); with {@code actsOnce}, asked for priority it
      * casts one spell (which does nothing) and then passes.
