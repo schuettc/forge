@@ -1672,11 +1672,16 @@ public class Player extends GameEntity implements Comparable<Player> {
 
     public final void shuffle(final SpellAbility sa) {
         final CardCollection list = new CardCollection(getCardsIn(ZoneType.Library));
+        final long drawsBefore = MyRandom.callCount();
 
         // Note: Shuffling once is sufficient.
         Collections.shuffle(list, MyRandom.getRandom());
 
         getZone(ZoneType.Library).setCards(getController().cheatShuffle(list));
+        // undo puts a shuffled library back, so the kept player's own shuffle need not end their undo history
+        if (game.getUndoManager().isKeptPlayer(this)) {
+            game.getUndoManager().excuseRandomDraws(MyRandom.callCount() - drawsBefore);
+        }
 
         // Always Run triggers (701.20e)
         final Map<AbilityKey, Object> runParams = AbilityKey.mapFromPlayer(this);
