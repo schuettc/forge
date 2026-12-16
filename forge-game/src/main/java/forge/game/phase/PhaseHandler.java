@@ -1161,7 +1161,9 @@ public class PhaseHandler implements IHasForgeLog {
 
     public void mainGameLoop() {
         // MAIN GAME LOOP
-        while (!game.isGameOver() && game.getAge() != GameStage.RestartedByKarn) {
+        // a restore to a mulligan decision ends the loop: the game is back before its first turn (GameAction asks again)
+        while (!game.isGameOver() && game.getAge() != GameStage.RestartedByKarn
+                && !game.getUndoManager().asksMulliganAgain()) {
             mainLoopStep();
         }
     }
@@ -1191,11 +1193,16 @@ public class PhaseHandler implements IHasForgeLog {
 
                 chosenSa = pPlayerPriority.getController().chooseSpellAbilityToPlay();
 
+                if (game.getUndoManager().asksMulliganAgain()) {
+                    return;   // restored to before the first turn: nothing of this step is left
+                }
+
                 if (chosenSa == null) {
                     break; // that means 'I pass'
                 }
 
                 // An opponent (AI or remote human) acted: the player now knows something, so no undo past this point
+                // (except for a player whose history is kept for the whole game, see UndoManager.keepFor)
                 game.getUndoManager().actedBy(pPlayerPriority);
 
                 if (DEBUG_PHASES) {

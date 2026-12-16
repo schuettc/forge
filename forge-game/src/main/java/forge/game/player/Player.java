@@ -1187,6 +1187,7 @@ public class Player extends GameEntity implements Comparable<Player> {
         }
 
         // A card is about to leave a hidden library: whoever draws it learns something, so no undo past this point
+        // (except for a player whose history is kept for the whole game, see UndoManager.keepFor)
         game.getUndoManager().barrier("Card drawn");
 
         // always allow drawing cards before the game actually starts (e.g. Maralen of the Mornsong Avatar)

@@ -34,9 +34,9 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * {@link UndoManager#keepFor}: one player's undo history survives what gives them nothing new (the other player's
- * passes, a new step of the turn, their own library), and still ends at what does (the other player acting, a drawn
- * card, the other player's hidden cards, the turn's end).
+ * {@link UndoManager#keepFor}: one player's undo history is kept for the whole game. Nothing ends it: not the other
+ * player's passes or actions, a new step or turn, a drawn card, the other player's hidden cards, scry or a shuffle.
+ * Without the switch each of those still ends Forge's usual history.
  * <p>
  * Here and not in forge-game: a {@link Game} needs player controllers, and forge-game has none to build one with,
  * while the reveal, scry and surveil barriers live in {@link PlayerControllerHuman}. The undo stack is driven by
@@ -170,8 +170,8 @@ public class UndoKeepForShould {
 
         assertThat(um.canUndo(g.human)).isTrue();
         assertThat(um.entries()).containsExactly(
-                new UndoManager.Step(3, PhaseType.MAIN2),
-                new UndoManager.Step(3, PhaseType.MAIN1));
+                new UndoManager.Step(3, PhaseType.MAIN2, false),
+                new UndoManager.Step(3, PhaseType.MAIN1, true));   // their first priority of the turn
         assertThat(um.undo(g.game)).isTrue();
         assertThat(g.human.getLife()).isEqualTo(20);
         assertThat(g.game.getPhaseHandler().getPhase()).isEqualTo(PhaseType.MAIN1);
@@ -215,13 +215,12 @@ public class UndoKeepForShould {
     }
 
     @Test
-    public void historyEndsWhenTheOtherPlayerActs() throws Exception {
+    public void historySurvivesTheOtherPlayerCastingASpell() throws Exception {
         final Table g = keptGame(true);
         final UndoManager um = undo(g);
         um.checkpoint(g.game, g.human);
         life(g.human, 18);
         um.checkpoint(g.game, g.human);
-        assertThat(um.canUndo(g.human)).isTrue();
 
         final PhaseHandler ph = g.game.getPhaseHandler();
         final Field give = PhaseHandler.class.getDeclaredField("givePriorityToPlayer");
@@ -229,14 +228,34 @@ public class UndoKeepForShould {
         give.setBoolean(ph, true);               // as after the step began with priority given
         ph.setPriority(g.opponent);
         ph.mainLoopStep();                        // the other seat casts something, then passes
+        life(g.opponent, 15);
+        um.checkpoint(g.game, g.human);
 
-        assertThat(um.canUndo(g.human)).isFalse();
-        assertThat(um.whyNot()).isEqualTo("Opponent acted");
+        assertThat(um.canUndo(g.human, 2)).as(String.valueOf(um.whyNot())).isTrue();
+        assertThat(um.undo(g.game, 2)).isTrue();
+        assertThat(g.human.getLife()).isEqualTo(20);
+        assertThat(g.opponent.getLife()).isEqualTo(20);
     }
 
     @Test
-    public void historyEndsWhenACardIsDrawn() {
+    public void historySurvivesACardDrawnAndPutsItBackOnTop() {
         final Table g = keptGame();
+        final UndoManager um = undo(g);
+        final List<Card> lib = library(g, g.human, 3);
+        um.checkpoint(g.game, g.human);
+
+        g.human.drawCard();
+        um.checkpoint(g.game, g.human);
+
+        assertThat(um.canUndo(g.human)).as(String.valueOf(um.whyNot())).isTrue();
+        assertThat(um.undo(g.game)).isTrue();
+        assertThat(g.human.getCardsIn(ZoneType.Library)).containsExactlyElementsOf(lib);
+        assertThat(g.human.getCardsIn(ZoneType.Hand)).isEmpty();
+    }
+
+    @Test
+    public void withoutTheSwitchACardDrawnEndsTheHistory() {
+        final Table g = new Table(false);
         final UndoManager um = undo(g);
         library(g, g.human, 2);
         um.checkpoint(g.game, g.human);
@@ -250,34 +269,90 @@ public class UndoKeepForShould {
     }
 
     @Test
-    public void historyEndsWhenTheOtherPlayersCardsAreRevealed() {
+    public void historySurvivesARevealOfTheOtherPlayersCards() {
         final Table g = keptGame();
         final UndoManager um = undo(g);
         final List<Card> theirs = library(g, g.opponent, 2);
         um.checkpoint(g.game, g.human);
         life(g.human, 18);
-        um.checkpoint(g.game, g.human);
 
         g.controller.reveal(new CardCollection(theirs), ZoneType.Library, g.opponent, "", false);
+        um.checkpoint(g.game, g.human);
 
-        assertThat(um.canUndo(g.human)).isFalse();
-        assertThat(um.whyNot()).isEqualTo("Information revealed");
+        assertThat(um.canUndo(g.human)).as(String.valueOf(um.whyNot())).isTrue();
+        assertThat(um.undo(g.game)).isTrue();
+        assertThat(g.human.getLife()).isEqualTo(20);
     }
 
     @Test
-    public void historyEndsWhenTheTurnEnds() throws Exception {
+    public void historySurvivesTheOtherPlayersScryAndShuffle() {
         final Table g = keptGame();
         final UndoManager um = undo(g);
+        final List<Card> theirs = library(g, g.opponent, 6);
         um.checkpoint(g.game, g.human);
+
+        um.barrierUnlessKept(g.opponent, "Scry");   // what the other seat's arrangeForScry does first
+        g.opponent.shuffle(null);                    // randomness the kept player did not cause
+        um.checkpoint(g.game, g.human);
+
+        assertThat(um.canUndo(g.human)).as(String.valueOf(um.whyNot())).isTrue();
+        assertThat(um.undo(g.game)).isTrue();
+        assertThat(g.opponent.getCardsIn(ZoneType.Library)).containsExactlyElementsOf(theirs);
+    }
+
+    @Test
+    public void historySurvivesThreeTurnsAndAnEarlierTurnsStartGivesBackTheLibrariesInOrder() throws Exception {
+        final Table g = keptGame();
+        final UndoManager um = undo(g);
+        final List<Card> mine = library(g, g.human, 6);
+        final List<Card> theirs = library(g, g.opponent, 6);
+        final PhaseHandler ph = g.game.getPhaseHandler();
+        um.checkpoint(g.game, g.human);              // turn 3, the human's first priority
+        g.human.drawCard();
         life(g.human, 18);
         um.checkpoint(g.game, g.human);
+        g.opponent.shuffle(null);
 
-        final PhaseHandler ph = g.game.getPhaseHandler();
-        ph.devModeSet(PhaseType.CLEANUP, g.human, false, 3);
-        call(ph, "onPhaseEnd");
+        for (int turn = 4; turn <= 6; turn++) {
+            ph.devModeSet(PhaseType.CLEANUP, ph.getPlayerTurn(), false, turn - 1);
+            call(ph, "onPhaseEnd");                   // "Turn Ended."
+            final Player active = turn % 2 == 0 ? g.opponent : g.human;
+            ph.devModeSet(PhaseType.UNTAP, active, false, turn);
+            call(ph, "onPhaseBegin");
+            ph.devModeSet(PhaseType.MAIN1, active, false, turn);
+            active.drawCard();
+            um.checkpoint(g.game, active);
+            if (active == g.opponent) { um.actedBy(g.opponent); life(g.opponent, 20 - turn); um.checkpoint(g.game, g.human); }
+        }
 
-        assertThat(um.canUndo(g.human)).isFalse();
-        assertThat(um.whyNot()).isEqualTo("Turn Ended.");
+        final List<UndoManager.Step> entries = um.entries();
+        assertThat(entries).filteredOn(UndoManager.Step::turnStart)
+                .extracting(UndoManager.Step::turn).containsExactly(5, 3);
+        final int turn3 = entries.size() - 1;
+        assertThat(entries.get(turn3)).isEqualTo(new UndoManager.Step(3, PhaseType.MAIN1, true));
+
+        assertThat(um.undo(g.game, turn3)).isTrue();
+
+        assertThat(g.human.getCardsIn(ZoneType.Library)).containsExactlyElementsOf(mine);
+        assertThat(g.opponent.getCardsIn(ZoneType.Library)).containsExactlyElementsOf(theirs);
+        assertThat(g.human.getCardsIn(ZoneType.Hand)).isEmpty();
+        assertThat(g.human.getLife()).isEqualTo(20);
+        assertThat(g.opponent.getLife()).isEqualTo(20);
+        assertThat(ph.getTurn()).isEqualTo(3);
+    }
+
+    @Test
+    public void theKeptPlayersHistoryIsNotCappedAtAHundredSteps() {
+        final Table g = keptGame();
+        final UndoManager um = undo(g);
+        for (int i = 0; i < 150; i++) {
+            life(g.human, 1000 - i);
+            um.checkpoint(g.game, g.human);
+        }
+
+        assertThat(um.canUndo(g.human, 149)).isTrue();
+        assertThat(um.undo(g.game, 149)).isTrue();
+        assertThat(g.human.getLife()).isEqualTo(1000);
     }
 
     // ---- the other seat keeps Forge's usual short history of its own (DCSN3)
@@ -293,8 +368,7 @@ public class UndoKeepForShould {
         um.checkpoint(g.game, g.opponent);        // ...and holds priority
 
         assertThat(um.canUndo(g.opponent)).isTrue();
-        assertThat(um.canUndo(g.human)).isFalse();
-        assertThat(um.whyNot(g.human)).isEqualTo("Opponent acted");
+        assertThat(um.canUndo(g.human)).isFalse();   // one step of theirs: nothing to go back to
         assertThat(um.undo(g.game)).isTrue();     // at the other seat's prompt, its own history
         assertThat(g.opponent.getLife()).isEqualTo(20);
     }
