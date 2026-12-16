@@ -23,7 +23,7 @@ public final class UndoManager {
     /** OFF: nothing is recorded (no cost). SINGLE_STEP: one undo, then act again. FREE: chain back until a barrier. */
     public enum Mode { OFF, SINGLE_STEP, FREE }
     public static final boolean OWN_TURN_ONLY = false;
-    private record Entry(GameMemento memento, int logSize, int turn, PhaseType phase) {}
+    private record Entry(GameMemento memento, int logSize, int turn, PhaseType phase, boolean turnStart) {}
 
     private final Deque<Entry> stack = new ArrayDeque<>();   // newest first
     private long randomMark = MyRandom.callCount();
@@ -47,6 +47,8 @@ public final class UndoManager {
     private boolean otherCapturedSinceKept;
     /** Heap of the other seat's dropped mementos that still link the kept player's history to the recorder. */
     private long bridgeBytes;
+    /** The last turn whose first priority of the kept player's was recorded as a turn's start (0: none). */
+    private int markedTurn;
     /** Who was last shown a priority prompt: the history the player-less queries and undo(game, n) are about. */
     private Player lastPrompted;
     private Mode mode = Mode.FREE;
@@ -180,10 +182,11 @@ public final class UndoManager {
         if (m == Mode.OFF) { resetRecorder = true; }   // the game thread frees the registry at its next checkpoint
     }
     /**
-     * Keeps {@code p}'s history across what gives them nothing new, for a table where the other seats are also
-     * prompted as humans (timewalk's board): other players' prompts record and clear nothing, only the turn's first
-     * step ends it, and {@code p} looking at or shuffling their own library does not. Null (the default) is Forge's
-     * usual undo. Game thread.
+     * Keeps {@code p}'s history for the whole game, for a table where the other seats are also prompted as humans
+     * (timewalk's board): nothing ends it, not the other players' prompts or actions, a draw, a reveal, scry, a
+     * shuffle or other randomness, a new step or turn, nor the 100-step cap; only the heap limit drops its oldest
+     * steps. A restore puts back the whole game, libraries in order. The other seat keeps a short history of its own,
+     * which every barrier still ends. Null (the default) is Forge's usual undo. Game thread.
      */
     public synchronized void keepFor(Player p) {
         keptPlayer = p;
@@ -202,8 +205,13 @@ public final class UndoManager {
     /** True if the history is kept for {@code p}. */
     public synchronized boolean isKeptPlayer(Player p) { return keptPlayer != null && keptPlayer == p; }
 
-    /** Where an entry was recorded: the turn number and the phase or step of its priority prompt. */
-    public record Step(int turn, PhaseType phase) {}
+    /**
+     * Where an entry was recorded: the turn number and the phase or step of its priority prompt, and whether it is the
+     * kept player's first priority of one of their own turns (where going back to that turn lands).
+     */
+    public record Step(int turn, PhaseType phase, boolean turnStart) {
+        public Step(int turn, PhaseType phase) { this(turn, phase, false); }
+    }
 
     /**
      * The history, newest first: element 0 is the current prompt's own checkpoint and {@code undo(game, n)} restores
@@ -212,15 +220,12 @@ public final class UndoManager {
     public synchronized List<Step> entries() {
         final Deque<Entry> s = otherIsCurrent() ? otherStack : stack;
         final List<Step> out = new ArrayList<>(s.size());
-        for (Entry e : s) { out.add(new Step(e.turn(), e.phase())); }
+        for (Entry e : s) { out.add(new Step(e.turn(), e.phase(), e.turnStart())); }
         return out;
     }
 
-    /** At the start of a phase or step. With a kept player only the turn's first step ends the history. */
+    /** At the start of a phase or step: a barrier (see {@link #barrier}). */
     public void phaseBegin(PhaseType phase) {
-        synchronized (this) {
-            if (keptPlayer != null && phase != PhaseType.UNTAP) { clearOther("Phase Begin."); return; }
-        }
         barrier("Phase Begin.");
     }
 
@@ -251,19 +256,12 @@ public final class UndoManager {
 
     /**
      * After {@code p} chose an action at their priority prompt (cast, activate, play a land). Without a kept player
-     * anyone but the owner acting ends the history. With one, the other seat acting ends only the kept player's
-     * history ("Opponent acted"): it is the other seat's own action, which its own history may take back.
+     * anyone but the owner acting ends the history. With one, nothing ends: the kept player's history goes back past
+     * the other seat's action, and the other seat's own history may take it back.
      */
     public void actedBy(Player p) {
         synchronized (this) {
-            if (keptPlayer != null) {
-                if (p != keptPlayer) {
-                    if (!stack.isEmpty()) { debug("'Opponent acted' cleared " + stack.size() + " kept steps"); }
-                    stack.clear();
-                    barrierReason = "Opponent acted";
-                }
-                return;
-            }
+            if (keptPlayer != null) { return; }
         }
         if (!isOwner(p)) { barrier("Opponent acted"); }
     }
@@ -319,7 +317,7 @@ public final class UndoManager {
             final GameMemento m = recorder.capture(game);
             lastObjects = m.objectCount();
             final var ph = game.getPhaseHandler();
-            entry = new Entry(m, game.getGameLog().size(), ph.getTurn(), ph.getPhase());
+            entry = new Entry(m, game.getGameLog().size(), ph.getTurn(), ph.getPhase(), false);
         } catch (final OutOfMemoryError ex) {
             dropHistory("Low memory");
             return;
@@ -375,7 +373,8 @@ public final class UndoManager {
             var ph = game.getPhaseHandler();
             long phaseKey = ph.getTurn() * 100L + (ph.getPhase() == null ? 0 : ph.getPhase().ordinal());
             if (phaseKey > budgetPhase) { budgetPhase = phaseKey; undosLeft = UNDOS_PER_PHASE; }
-            final int cap = mode == Mode.SINGLE_STEP ? 2 : MAX;
+            // the kept player's history is for the whole game: only the heap limit below drops its oldest steps
+            final int cap = mode == Mode.SINGLE_STEP ? 2 : keptPlayer != null ? Integer.MAX_VALUE : MAX;
             while (stack.size() >= cap
                     || (stack.size() > 1 && retainedBytes() + recorder.lastDeltaBytes() > MAX_RETAINED_BYTES)) {
                 stack.removeLast();
@@ -403,7 +402,9 @@ public final class UndoManager {
             final GameMemento m = recorder.capture(game);   // slow part, no lock held
             lastObjects = m.objectCount();
             final var ph = game.getPhaseHandler();
-            entry = new Entry(m, game.getGameLog().size(), ph.getTurn(), ph.getPhase());
+            // the kept player's first priority of one of their turns: where going back to that turn lands
+            final boolean turnStart = keptPlayer == who && ph.isPlayerTurn(who) && ph.getTurn() != markedTurn;
+            entry = new Entry(m, game.getGameLog().size(), ph.getTurn(), ph.getPhase(), turnStart);
             lowMemorySkips = 0;
         } catch (final OutOfMemoryError ex) {
             dropHistory("Low memory");
@@ -418,6 +419,7 @@ public final class UndoManager {
 
         synchronized (this) {
             stack.push(entry);
+            if (entry.turnStart()) { markedTurn = entry.turn(); }
             otherCapturedSinceKept = false;
             if (DEBUG) {
                 debug("depth=" + stack.size() + " retained=" + (retainedBytes() >> 20) + "MB of "
@@ -493,8 +495,12 @@ public final class UndoManager {
         return clean;
     }
 
-    /** Anything that reveals hidden info or makes the opponent act. */
+    /**
+     * Anything that reveals hidden info or makes the opponent act. It ends the other seat's short history, and Forge's
+     * usual history; the kept player's history (see {@link #keepFor}) goes on.
+     */
     public synchronized void barrier(String why) {
+        if (keptPlayer != null) { clearOther(why); return; }
         if (!stack.isEmpty()) { debug("barrier '" + why + "' cleared " + stack.size() + " steps"); }
         clearOther(why);
         stack.clear();
@@ -578,6 +584,7 @@ public final class UndoManager {
                 randomMark = MyRandom.callCount();
                 justRestored = true;
                 otherCapturedSinceKept = false;   // the restored memento is the recorder's latest again
+                markedTurn = target.turn();       // that turn's start, if it is one of theirs, is on the stack or gone
             }
         }
         return true;
