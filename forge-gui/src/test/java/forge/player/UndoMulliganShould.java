@@ -83,11 +83,16 @@ public class UndoMulliganShould {
         final Player opponent;
 
         Table(final Script humanScript, final boolean keep) {
+            this(humanScript, KEEPS_AND_PASSES, 0, keep);
+        }
+
+        /** {@code first}: the index of who plays first (0 the human, 1 the opponent), with no coin toss. */
+        Table(final Script humanScript, final Script opponentScript, final int first, final boolean keep) {
             final List<RegisteredPlayer> players = Lists.newArrayList(
                     new RegisteredPlayer(new Deck()).setPlayer(seat("Human", humanScript)),
-                    new RegisteredPlayer(new Deck()).setPlayer(seat("Opponent", KEEPS_AND_PASSES)));
+                    new RegisteredPlayer(new Deck()).setPlayer(seat("Opponent", opponentScript)));
             final GameRules rules = new GameRules(GameType.Constructed);
-            rules.setStartingPlayer(0);   // the human plays first, with no coin toss
+            rules.setStartingPlayer(first);
             game = new Game(players, rules, new Match(rules, players, "Test"));
             human = game.getPlayers().get(0);
             opponent = game.getPlayers().get(1);
@@ -214,6 +219,91 @@ public class UndoMulliganShould {
         assertThat(sorted(shown.get(3))).isNotEqualTo(sorted(shown.get(1)));
     }
 
+    /**
+     * As live games run: the other seat plays first, both seats mulligan once (the other seat first), and after a turn
+     * or two the kept player goes back to their first mulligan decision.
+     */
+    @Test
+    public void withTheOtherSeatFirstAndBothMulliganingTheFirstDecisionIsAskedAgainAsItWas() {
+        final boolean[] restored = {false};
+        final int[] restoredAtTurn = {0};
+        final Player[] turnOnePlayer = {null};
+        final RecordingScript opponent = new RecordingScript(new Script() {
+            @Override public boolean keep(final int n, final List<Card> hand) { return n > 1; }   // mulligan once
+            @Override public int undoSteps(final Game game) { return 0; }
+        });
+        final RecordingScript human = new RecordingScript(new Script() {
+            @Override public boolean keep(final int n, final List<Card> hand) { return n > 1; }   // mulligan once
+            @Override public int undoSteps(final Game game) {
+                if (restored[0]) {
+                    assertThat(game.getPhaseHandler().getTurn()).isEqualTo(1);
+                    turnOnePlayer[0] = game.getPhaseHandler().getPlayerTurn();
+                    throw new Stop();
+                }
+                if (game.getPhaseHandler().getTurn() < 2) { return 0; }   // the opponent's turn 1, then into turn 2
+                restored[0] = true;
+                restoredAtTurn[0] = game.getPhaseHandler().getTurn();
+                return oldestMulligan(game);
+            }
+        });
+        final Table t = new Table(human, opponent, 1, true);
+
+        t.play();
+
+        assertThat(restoredAtTurn[0]).isEqualTo(2);
+        // the human: mulligan (their first decision), keep, then the first decision again with the same 7
+        assertThat(human.shown()).hasSize(3);
+        assertThat(human.shown().get(2)).containsExactlyElementsOf(human.shown().get(0));
+        assertThat(human.counts.get(2)).isZero();
+        // the other seat's mulligan came before that point: its hand and count are as they were there
+        assertThat(human.otherCounts.get(0)).isEqualTo(1);
+        assertThat(human.otherCounts.get(2)).isEqualTo(1);
+        assertThat(human.otherHands.get(2)).containsExactlyElementsOf(human.otherHands.get(0));
+        // the other seat's keep came after it: asked again, with the same hand
+        assertThat(opponent.shown()).hasSize(3);
+        assertThat(opponent.shown().get(2)).containsExactlyElementsOf(opponent.shown().get(1));
+        // who plays first is unchanged, and the game started at turn 1
+        assertThat(t.game.getStartingPlayer()).isSameAs(t.opponent);
+        assertThat(turnOnePlayer[0]).isSameAs(t.opponent);
+    }
+
+    /** The kept player first: going back to their mulligan takes back the other seat's later mulligan and asks it again. */
+    @Test
+    public void restoringTheKeptPlayersMulliganTakesBackTheOtherSeatsLaterMulligan() {
+        final boolean[] restored = {false};
+        final Player[] turnOnePlayer = {null};
+        final RecordingScript opponent = new RecordingScript(new Script() {
+            @Override public boolean keep(final int n, final List<Card> hand) { return n != 1; }   // mulligan once
+            @Override public int undoSteps(final Game game) { return 0; }
+        });
+        final RecordingScript human = new RecordingScript(new Script() {
+            @Override public boolean keep(final int n, final List<Card> hand) { return true; }
+            @Override public int undoSteps(final Game game) {
+                if (restored[0]) {
+                    assertThat(game.getPhaseHandler().getTurn()).isEqualTo(1);
+                    turnOnePlayer[0] = game.getPhaseHandler().getPlayerTurn();
+                    throw new Stop();
+                }
+                if (game.getPhaseHandler().getTurn() < 2) { return 0; }
+                restored[0] = true;
+                return oldestMulligan(game);
+            }
+        });
+        final Table t = new Table(human, opponent, 0, true);
+
+        t.play();
+
+        assertThat(human.shown()).hasSize(2);
+        assertThat(human.shown().get(1)).containsExactlyElementsOf(human.shown().get(0));
+        // the other seat: mulligan, keep, then its first decision again with its first 7 and no mulligan counted
+        assertThat(opponent.shown()).hasSize(3);
+        assertThat(opponent.counts).containsExactly(0, 1, 0);
+        assertThat(opponent.shown().get(2)).containsExactlyElementsOf(opponent.shown().get(0));
+        assertThat(opponent.shown().get(1)).isNotEqualTo(opponent.shown().get(0));
+        assertThat(t.game.getStartingPlayer()).isSameAs(t.human);
+        assertThat(turnOnePlayer[0]).isSameAs(t.human);
+    }
+
     @Test
     public void withoutTheSwitchNothingIsSavedAtTheMulligan() {
         final List<List<UndoManager.Step>> atPriority = new ArrayList<>();
@@ -239,12 +329,24 @@ public class UndoMulliganShould {
         return ids;
     }
 
-    /** Records the hand shown at each mulligan decision, and the library under it. */
+    /**
+     * Records the hand shown at each mulligan decision and the library under it, and at the same moment the other
+     * player's hand and mulligan count.
+     */
     private static final class RecordingScript implements Script {
         private final Script inner;
         private final List<List<Card>> shown;
         private final List<List<Card>> libraries;
+        final List<Integer> counts = new ArrayList<>();
+        final List<List<Card>> otherHands = new ArrayList<>();
+        final List<Integer> otherCounts = new ArrayList<>();
         Player player;
+
+        RecordingScript(final Script inner) {
+            this(inner, new ArrayList<>(), new ArrayList<>());
+        }
+
+        List<List<Card>> shown() { return shown; }
 
         RecordingScript(final Script inner, final List<List<Card>> shown, final List<List<Card>> libraries) {
             this.inner = inner;
@@ -255,6 +357,10 @@ public class UndoMulliganShould {
         @Override public boolean keep(final int n, final List<Card> hand) {
             shown.add(hand);
             libraries.add(new ArrayList<>(player.getCardsIn(ZoneType.Library)));
+            counts.add(player.getStats().getMulliganCount());
+            final Player other = player.getSingleOpponent();
+            otherHands.add(new ArrayList<>(other.getCardsIn(ZoneType.Hand)));
+            otherCounts.add(other.getStats().getMulliganCount());
             return inner.keep(n, hand);
         }
 
