@@ -2420,6 +2420,7 @@ public class GameAction {
         Player first = determineFirstTurnPlayer(lastGameOutcome);
 
         GameType gameType = game.getRules().getGameType();
+        start:
         do {
             if (game.isGameOver()) { break; } // conceded during "play or draw"
 
@@ -2444,36 +2445,43 @@ public class GameAction {
                 }
             }
 
-            // timewalk's stacked deals skip the mulligans, as a puzzle does
-            if (game.getRules().getGameType() != GameType.Puzzle && !game.getRules().isSkipMulligans()) {
-                new MulliganService(first).perform();
-            }
-            if (game.isGameOver()) { break; } // conceded during "mulligan" prompt
-
-            // after the mulligans, which shuffle the hand away and redraw up to the maximum hand size
-            for (final Player p1 : game.getPlayers()) {
-                p1.runStartGameScripts();
-            }
-
-            game.setAge(GameStage.Play);
-
-            //<THIS CODE WILL WORK WITH PHASE = NULL>
-            if (game.getRules().hasAppliedVariant(GameType.Planechase)) {
-                first.initPlane();
-                for (final Player p1 : game.getPlayers()) {
-                    p1.createPlanechaseEffects(game);
+            // a restore to one of the undo history's mulligan decisions comes back here, to ask it again
+            MulliganService.Point askAgain = null;
+            do {
+                // timewalk's stacked deals skip the mulligans, as a puzzle does
+                if (game.getRules().getGameType() != GameType.Puzzle && !game.getRules().isSkipMulligans()) {
+                    (askAgain == null ? new MulliganService(first) : MulliganService.resume(askAgain)).perform();
                 }
-            }
+                if (game.isGameOver()) { break start; } // conceded during "mulligan" prompt
 
-            first = runOpeningHandActions(first);
-            checkStateEffects(true); // why?
+                // after the mulligans, which shuffle the hand away and redraw up to the maximum hand size
+                for (final Player p1 : game.getPlayers()) {
+                    p1.runStartGameScripts();
+                }
 
-            // Run Trigger beginning of the game
-            game.getTriggerHandler().runTrigger(TriggerType.NewGame, AbilityKey.newMap(), true);
-            //</THIS CODE WILL WORK WITH PHASE = NULL>
+                game.setAge(GameStage.Play);
 
-            game.setStartingPlayer(first);
-            game.getPhaseHandler().startFirstTurn(first, startGameHook);
+                //<THIS CODE WILL WORK WITH PHASE = NULL>
+                if (game.getRules().hasAppliedVariant(GameType.Planechase)) {
+                    first.initPlane();
+                    for (final Player p1 : game.getPlayers()) {
+                        p1.createPlanechaseEffects(game);
+                    }
+                }
+
+                first = runOpeningHandActions(first);
+                checkStateEffects(true); // why?
+
+                // Run Trigger beginning of the game
+                game.getTriggerHandler().runTrigger(TriggerType.NewGame, AbilityKey.newMap(), true);
+                //</THIS CODE WILL WORK WITH PHASE = NULL>
+
+                game.setStartingPlayer(first);
+                game.getPhaseHandler().startFirstTurn(first, startGameHook);
+
+                askAgain = game.getUndoManager().takeMulliganToAsk();
+                if (askAgain != null) { first = askAgain.firstPlayer(); }
+            } while (askAgain != null);
             //after game ends, ensure Auto-Pass canceled for all players so it doesn't apply to next game
             for (Player p : game.getRegisteredPlayers()) {
                 p.setNumCardsInHandStartedThisTurnWith(p.getCardsIn(ZoneType.Hand).size());

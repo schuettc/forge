@@ -4,6 +4,7 @@ import forge.game.Game;
 import forge.game.event.GameEventCardStatsChanged;
 import forge.game.event.GameEventPlayerStatsChanged;
 import forge.game.event.GameEventSnapshotRestored;
+import forge.game.mulligan.MulliganService;
 import forge.game.phase.PhaseType;
 import forge.game.player.Player;
 import forge.util.MyRandom;
@@ -23,11 +24,18 @@ public final class UndoManager {
     /** OFF: nothing is recorded (no cost). SINGLE_STEP: one undo, then act again. FREE: chain back until a barrier. */
     public enum Mode { OFF, SINGLE_STEP, FREE }
     public static final boolean OWN_TURN_ONLY = false;
-    private record Entry(GameMemento memento, int logSize, int turn, PhaseType phase, boolean turnStart) {}
+    /**
+     * A saved point: a priority prompt, or one of the kept player's mulligan decisions, with where the mulligans stood
+     * in {@code mulligan} (null otherwise).
+     */
+    private record Entry(GameMemento memento, int logSize, int turn, PhaseType phase, boolean turnStart,
+                         MulliganService.Point mulligan) {}
 
     private final Deque<Entry> stack = new ArrayDeque<>();   // newest first
     private long randomMark = MyRandom.callCount();
     private boolean justRestored;
+    /** Set by a restore to a mulligan decision: the mulligan to ask again, taken by the game's start. */
+    private MulliganService.Point mulliganToAsk;
     /** Steps the player asked to go back (0: no request), restored by the game thread. */
     private volatile int requested;
     private String barrierReason;
@@ -206,10 +214,12 @@ public final class UndoManager {
     public synchronized boolean isKeptPlayer(Player p) { return keptPlayer != null && keptPlayer == p; }
 
     /**
-     * Where an entry was recorded: the turn number and the phase or step of its priority prompt, and whether it is the
-     * kept player's first priority of one of their own turns (where going back to that turn lands).
+     * Where an entry was recorded: the turn number and the phase or step of its priority prompt, whether it is the
+     * kept player's first priority of one of their own turns (where going back to that turn lands), and whether it is
+     * one of the kept player's mulligan decisions instead (turn 0, no phase).
      */
-    public record Step(int turn, PhaseType phase, boolean turnStart) {
+    public record Step(int turn, PhaseType phase, boolean turnStart, boolean mulligan) {
+        public Step(int turn, PhaseType phase, boolean turnStart) { this(turn, phase, turnStart, false); }
         public Step(int turn, PhaseType phase) { this(turn, phase, false); }
     }
 
@@ -220,7 +230,7 @@ public final class UndoManager {
     public synchronized List<Step> entries() {
         final Deque<Entry> s = otherIsCurrent() ? otherStack : stack;
         final List<Step> out = new ArrayList<>(s.size());
-        for (Entry e : s) { out.add(new Step(e.turn(), e.phase(), e.turnStart())); }
+        for (Entry e : s) { out.add(new Step(e.turn(), e.phase(), e.turnStart(), e.mulligan() != null)); }
         return out;
     }
 
@@ -317,7 +327,7 @@ public final class UndoManager {
             final GameMemento m = recorder.capture(game);
             lastObjects = m.objectCount();
             final var ph = game.getPhaseHandler();
-            entry = new Entry(m, game.getGameLog().size(), ph.getTurn(), ph.getPhase(), false);
+            entry = new Entry(m, game.getGameLog().size(), ph.getTurn(), ph.getPhase(), false, null);
         } catch (final OutOfMemoryError ex) {
             dropHistory("Low memory");
             return;
@@ -343,6 +353,20 @@ public final class UndoManager {
 
     /** Game thread, right before {@code who} (a human, local or remote) is shown a priority prompt. */
     public void checkpoint(Game game, Player who) {
+        checkpoint(game, who, null);
+    }
+
+    /**
+     * Game thread, right before the kept player is asked to keep or mulligan their hand, with where the mulligans
+     * stand: a saved point which {@link #undo} goes back to by having the game ask that decision again (see
+     * {@link #takeMulliganToAsk}). Does nothing unless {@code who} is the kept player.
+     */
+    public void mulliganCheckpoint(Game game, Player who, MulliganService.Point point) {
+        if (!isKeptPlayer(who)) { return; }
+        checkpoint(game, who, point);
+    }
+
+    private void checkpoint(Game game, Player who, MulliganService.Point mulligan) {
         synchronized (this) {
             requested = 0;
             if (resetRecorder) { resetRecorder = false; recorder.reset(); }
@@ -404,7 +428,7 @@ public final class UndoManager {
             final var ph = game.getPhaseHandler();
             // the kept player's first priority of one of their turns: where going back to that turn lands
             final boolean turnStart = keptPlayer == who && ph.isPlayerTurn(who) && ph.getTurn() != markedTurn;
-            entry = new Entry(m, game.getGameLog().size(), ph.getTurn(), ph.getPhase(), turnStart);
+            entry = new Entry(m, game.getGameLog().size(), ph.getTurn(), ph.getPhase(), turnStart, mulligan);
             lowMemorySkips = 0;
         } catch (final OutOfMemoryError ex) {
             dropHistory("Low memory");
@@ -530,6 +554,19 @@ public final class UndoManager {
         if (other && who != otherOwner) return "Another player had priority";
         return other ? otherBarrierReason : barrierReason;
     }
+    /**
+     * True after a restore to a mulligan decision, until the game's start takes it: the game is back before the
+     * first turn, so the priority loop must stop and the mulligan be asked again.
+     */
+    public synchronized boolean asksMulliganAgain() { return mulliganToAsk != null; }
+
+    /** Game thread: the mulligan a restore went back to, to ask again (null: none), clearing it. */
+    public synchronized MulliganService.Point takeMulliganToAsk() {
+        final MulliganService.Point p = mulliganToAsk;
+        mulliganToAsk = null;
+        return p;
+    }
+
     public void    requestUndo()  { requestUndo(1); }
     /** Any thread: asks the game thread to go {@code n} steps back at the prompt being shown. */
     public void    requestUndo(int n) { requested = n; }
@@ -585,6 +622,7 @@ public final class UndoManager {
                 justRestored = true;
                 otherCapturedSinceKept = false;   // the restored memento is the recorder's latest again
                 markedTurn = target.turn();       // that turn's start, if it is one of theirs, is on the stack or gone
+                mulliganToAsk = target.mulligan();
             }
         }
         return true;
