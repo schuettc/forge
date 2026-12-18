@@ -2420,7 +2420,6 @@ public class GameAction {
         Player first = determineFirstTurnPlayer(lastGameOutcome);
 
         GameType gameType = game.getRules().getGameType();
-        start:
         do {
             if (game.isGameOver()) { break; } // conceded during "play or draw"
 
@@ -2445,51 +2444,78 @@ public class GameAction {
                 }
             }
 
-            // a restore to one of the undo history's mulligan decisions comes back here, to ask it again
-            MulliganService.Point askAgain = null;
-            do {
-                // timewalk's stacked deals skip the mulligans, as a puzzle does
-                if (game.getRules().getGameType() != GameType.Puzzle && !game.getRules().isSkipMulligans()) {
-                    (askAgain == null ? new MulliganService(first) : MulliganService.resume(askAgain)).perform();
-                }
-                if (game.isGameOver()) { break start; } // conceded during "mulligan" prompt
-
-                // after the mulligans, which shuffle the hand away and redraw up to the maximum hand size
-                for (final Player p1 : game.getPlayers()) {
-                    p1.runStartGameScripts();
-                }
-
-                game.setAge(GameStage.Play);
-
-                //<THIS CODE WILL WORK WITH PHASE = NULL>
-                if (game.getRules().hasAppliedVariant(GameType.Planechase)) {
-                    first.initPlane();
-                    for (final Player p1 : game.getPlayers()) {
-                        p1.createPlanechaseEffects(game);
-                    }
-                }
-
-                first = runOpeningHandActions(first);
-                checkStateEffects(true); // why?
-
-                // Run Trigger beginning of the game
-                game.getTriggerHandler().runTrigger(TriggerType.NewGame, AbilityKey.newMap(), true);
-                //</THIS CODE WILL WORK WITH PHASE = NULL>
-
-                game.setStartingPlayer(first);
-                game.getPhaseHandler().startFirstTurn(first, startGameHook);
-
-                askAgain = game.getUndoManager().takeMulliganToAsk();
-                if (askAgain != null) { first = askAgain.firstPlayer(); }
-            } while (askAgain != null);
-            //after game ends, ensure Auto-Pass canceled for all players so it doesn't apply to next game
-            for (Player p : game.getRegisteredPlayers()) {
-                p.setNumCardsInHandStartedThisTurnWith(p.getCardsIn(ZoneType.Hand).size());
-                p.getController().autoPassCancel();
-            }
+            if (!playFromTheMulligans(first, null, startGameHook)) { break; } // conceded during "mulligan" prompt
+            afterTheGame();
 
             first = game.getPhaseHandler().getPlayerTurn(); // needed only for restart
         } while (game.getAge() == GameStage.RestartedByKarn);
+    }
+
+    /**
+     * After an undo put the game back to a point before its end (see {@link forge.game.undo.UndoManager#keepFor}):
+     * plays on from there on this thread, the game thread, until the game is over again, as {@link #startGame} does
+     * from the first turn. A point at a mulligan decision asks it again, then starts the game.
+     */
+    public void playOn() {
+        MulliganService.Point askAgain = game.getUndoManager().takeMulliganToAsk();
+        if (askAgain == null) {
+            game.getPhaseHandler().mainGameLoop();
+            askAgain = game.getUndoManager().takeMulliganToAsk();
+        }
+        if (askAgain != null && !playFromTheMulligans(askAgain.firstPlayer(), askAgain, null)) { return; }
+        afterTheGame();
+    }
+
+    /**
+     * The mulligans (from {@code askAgain}, or from the start when null), then the game from its first turn until it
+     * ends. False when it ended during the mulligans.
+     */
+    private boolean playFromTheMulligans(Player first, MulliganService.Point askAgain, Runnable startGameHook) {
+        // a restore to one of the undo history's mulligan decisions comes back here, to ask it again
+        do {
+            // timewalk's stacked deals skip the mulligans, as a puzzle does
+            if (game.getRules().getGameType() != GameType.Puzzle && !game.getRules().isSkipMulligans()) {
+                (askAgain == null ? new MulliganService(first) : MulliganService.resume(askAgain)).perform();
+            }
+            if (game.isGameOver()) { return false; } // conceded during "mulligan" prompt
+
+            // after the mulligans, which shuffle the hand away and redraw up to the maximum hand size
+            for (final Player p1 : game.getPlayers()) {
+                p1.runStartGameScripts();
+            }
+
+            game.setAge(GameStage.Play);
+
+            //<THIS CODE WILL WORK WITH PHASE = NULL>
+            if (game.getRules().hasAppliedVariant(GameType.Planechase)) {
+                first.initPlane();
+                for (final Player p1 : game.getPlayers()) {
+                    p1.createPlanechaseEffects(game);
+                }
+            }
+
+            first = runOpeningHandActions(first);
+            checkStateEffects(true); // why?
+
+            // Run Trigger beginning of the game
+            game.getTriggerHandler().runTrigger(TriggerType.NewGame, AbilityKey.newMap(), true);
+            //</THIS CODE WILL WORK WITH PHASE = NULL>
+
+            game.setStartingPlayer(first);
+            game.getPhaseHandler().startFirstTurn(first, startGameHook);
+
+            askAgain = game.getUndoManager().takeMulliganToAsk();
+            if (askAgain != null) { first = askAgain.firstPlayer(); }
+        } while (askAgain != null);
+        return true;
+    }
+
+    private void afterTheGame() {
+        //after game ends, ensure Auto-Pass canceled for all players so it doesn't apply to next game
+        for (Player p : game.getRegisteredPlayers()) {
+            p.setNumCardsInHandStartedThisTurnWith(p.getCardsIn(ZoneType.Hand).size());
+            p.getController().autoPassCancel();
+        }
     }
 
     private Player determineFirstTurnPlayer(final GameOutcome lastGameOutcome) {

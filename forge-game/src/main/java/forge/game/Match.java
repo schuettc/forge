@@ -39,6 +39,8 @@ public class Match {
     private final Map<Integer, GameOutcome> gameOutcomes = Maps.newHashMap();
 
     private GameOutcome lastOutcome = null;
+    /** For each game filed, the last outcome before it: what {@link #takeBackGamePlayed} puts back. */
+    private final Map<Integer, GameOutcome> outcomeBefore = Maps.newHashMap();
 
     public Match(final GameRules rules0, final List<RegisteredPlayer> players0, final String title) {
         players = Collections.unmodifiableList(Lists.newArrayList(players0));
@@ -65,8 +67,23 @@ public class Match {
         if (!finished.isGameOver()) {
             throw new IllegalStateException("Game is not over yet.");
         }
+        if (!gameOutcomes.containsKey(finished.getId())) {
+            outcomeBefore.put(finished.getId(), lastOutcome);
+        }
         lastOutcome = finished.getOutcome();
         gameOutcomes.put(finished.getId(), finished.getOutcome());
+    }
+
+    /**
+     * Takes back the outcome {@link #addGamePlayed} filed for {@code game}, whose end an undo took back (see
+     * {@link forge.game.undo.UndoManager#keepFor}): the last outcome is again the one before it.
+     */
+    public void takeBackGamePlayed(Game game) {
+        final GameOutcome taken = gameOutcomes.remove(game.getId());
+        final GameOutcome before = outcomeBefore.remove(game.getId());
+        if (taken != null && lastOutcome == taken) {
+            lastOutcome = before;
+        }
     }
 
     public Game createGame() {
