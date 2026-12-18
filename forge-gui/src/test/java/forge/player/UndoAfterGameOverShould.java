@@ -82,6 +82,8 @@ public class UndoAfterGameOverShould {
         final Player human;
         final Player opponent;
         final Card bear;
+        /** A second controller for the opponent, put on it as a control override (as a Mindslaver would). */
+        final PlayerControllerHuman standIn;
         Priority priority = g -> false;
         int attackOnTurn;
 
@@ -103,6 +105,9 @@ public class UndoAfterGameOverShould {
                     p.getZone(ZoneType.Library).add(card(game, p, "Land " + p.getName() + " " + i, "Types:Land"));
                 }
             }
+            standIn = controller(game, opponent, (LobbyPlayerHuman) opponent.getLobbyPlayer(), this, false);
+            standIn.setGui(new FakeGuiGame().asGui());
+            standIn.getYieldController().setPref(FPref.YIELD_INTERRUPT_ON_REVEAL, "false");
             bear = card(game, opponent, "Bear", "Types:Creature Bear", "PT:3/3");
             opponent.getZone(ZoneType.Battlefield).add(bear);
             human.setLife(3, null);
@@ -142,6 +147,12 @@ public class UndoAfterGameOverShould {
     @Test
     public void restoringThePriorityBeforeTheLethalAttackPutsTheGameBackInPlayAndFilesOnlyTheNewEnd() {
         final Table t = new Table(true, 2);
+        t.priority = g -> {
+            if (g.getPhaseHandler().getTurn() == 1 && t.opponent.getController() != t.standIn) {
+                t.opponent.addController(g.getNextTimestamp(), t.opponent, t.standIn, false);
+            }
+            return false;
+        };
         t.playToTheEnd();
         assertThat(t.human.hasLost()).isTrue();
         assertThat(t.match().getOutcomes()).hasSize(1);
@@ -171,6 +182,7 @@ public class UndoAfterGameOverShould {
             assertThat(p.getController()).isInstanceOf(PlayerControllerHuman.class);
             assertThat(p.getView().getHasLost()).isFalse();
         }
+        assertThat(t.opponent.getController()).as("the control override is back").isSameAs(t.standIn);
         assertThat(t.human.getLife()).isEqualTo(3);
         assertThat(t.bear.getZone().is(ZoneType.Battlefield)).isTrue();
         assertThat(t.match().getOutcomes()).isEmpty();
@@ -228,6 +240,43 @@ public class UndoAfterGameOverShould {
     }
 
     @Test
+    public void aRestartAfterTheRestoreStartsTheGameAgain() {
+        final Table t = new Table(true, 2);
+        t.playToTheEnd();
+        final int steps = stepsTo(t.game, 2, false);
+        assertThat(steps).isPositive();
+        t.attackOnTurn = 0;
+        final int[] prompts = {0};
+        final int[] turnAfterRestart = {0};
+        final GameStage[] ageAfterRestart = {null};
+        final Player[] turnPlayerAfterRestart = {null};
+        t.priority = g -> {
+            if (++prompts[0] == 1) {
+                // as Karn Liberated's restart leaves it, the rest done by the phase handler
+                g.setAge(GameStage.RestartedByKarn);
+                g.getPhaseHandler().setPlayerTurn(t.human);
+                return false;
+            }
+            turnAfterRestart[0] = g.getPhaseHandler().getTurn();
+            ageAfterRestart[0] = g.getAge();
+            turnPlayerAfterRestart[0] = g.getPhaseHandler().getPlayerTurn();
+            throw new Stop();
+        };
+
+        assertThat(t.game.getUndoManager().undo(t.game, steps)).isTrue();
+        try {
+            t.game.getAction().playOn();
+        } catch (final Stop done) {
+            // the restarted game's first prompt
+        }
+
+        assertThat(prompts[0]).as("the restarted game prompted the human").isEqualTo(2);
+        assertThat(ageAfterRestart[0]).isEqualTo(GameStage.Play);
+        assertThat(turnPlayerAfterRestart[0]).isSameAs(t.human);
+        assertThat(turnAfterRestart[0]).as("Forge's turn count goes on across a restart").isEqualTo(3);
+    }
+
+    @Test
     public void withoutTheSwitchARestoreAfterTheEndIsRefused() {
         final Table t = new Table(false, 2);
         // two prompts of the human's in a row, which Forge's usual undo could go between, then the human dies
@@ -267,40 +316,46 @@ public class UndoAfterGameOverShould {
             @Override
             public Player createIngamePlayer(final Game game, final int id) {
                 final Player player = new Player(getName(), game, id);
-                player.setFirstController(new PlayerControllerHuman(game, player, this) {
-                    @Override public boolean isOrderedZone() { return false; }
-
-                    @Override public boolean mayAutoPass() { return false; }
-
-                    @Override
-                    public boolean mulliganKeepHand(final Player firstPlayer, final int cardsToReturn) {
-                        return true;
-                    }
-
-                    @Override
-                    public CardCollectionView chooseCardsToDiscardToMaximumHandSize(final int n) {
-                        return new CardCollection(player.getCardsIn(ZoneType.Hand).subList(0, n));
-                    }
-
-                    @Override
-                    public void declareAttackers(final Player attacker, final Combat combat) {
-                        if (game.getPhaseHandler().getTurn() != table.attackOnTurn) { return; }
-                        for (final Card c : player.getCreaturesInPlay()) {
-                            combat.addAttacker(c, player.getSingleOpponent());
-                        }
-                    }
-
-                    @Override
-                    public void declareBlockers(final Player defender, final Combat combat) { }
-
-                    @Override
-                    public List<SpellAbility> chooseSpellAbilityToPlay() {
-                        game.getUndoManager().checkpoint(game, player);
-                        if (isHuman && table.priority.at(game)) { return Collections.emptyList(); }
-                        return null;
-                    }
-                });
+                player.setFirstController(controller(game, player, this, table, isHuman));
                 return player;
+            }
+        };
+    }
+
+    /** The controller of {@link #seat}; a second one for the same player stands in for it as a control override. */
+    private static PlayerControllerHuman controller(final Game game, final Player player, final LobbyPlayerHuman lobby,
+                                                    final Table table, final boolean isHuman) {
+        return new PlayerControllerHuman(game, player, lobby) {
+            @Override public boolean isOrderedZone() { return false; }
+
+            @Override public boolean mayAutoPass() { return false; }
+
+            @Override
+            public boolean mulliganKeepHand(final Player firstPlayer, final int cardsToReturn) {
+                return true;
+            }
+
+            @Override
+            public CardCollectionView chooseCardsToDiscardToMaximumHandSize(final int n) {
+                return new CardCollection(player.getCardsIn(ZoneType.Hand).subList(0, n));
+            }
+
+            @Override
+            public void declareAttackers(final Player attacker, final Combat combat) {
+                if (game.getPhaseHandler().getTurn() != table.attackOnTurn) { return; }
+                for (final Card c : player.getCreaturesInPlay()) {
+                    combat.addAttacker(c, player.getSingleOpponent());
+                }
+            }
+
+            @Override
+            public void declareBlockers(final Player defender, final Combat combat) { }
+
+            @Override
+            public List<SpellAbility> chooseSpellAbilityToPlay() {
+                game.getUndoManager().checkpoint(game, player);
+                if (isHuman && table.priority.at(game)) { return Collections.emptyList(); }
+                return null;
             }
         };
     }

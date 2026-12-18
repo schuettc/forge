@@ -2417,8 +2417,11 @@ public class GameAction {
         startGame(lastGameOutcome, null);
     }
     public void startGame(GameOutcome lastGameOutcome, Runnable startGameHook) {
-        Player first = determineFirstTurnPlayer(lastGameOutcome);
+        playGames(determineFirstTurnPlayer(lastGameOutcome), startGameHook);
+    }
 
+    /** The game from its opening hands, starting it again each time Karn Liberated restarts it, until it is over. */
+    private void playGames(Player first, Runnable startGameHook) {
         GameType gameType = game.getRules().getGameType();
         do {
             if (game.isGameOver()) { break; } // conceded during "play or draw"
@@ -2464,6 +2467,9 @@ public class GameAction {
         }
         if (askAgain != null && !playFromTheMulligans(askAgain.firstPlayer(), askAgain, null)) { return; }
         afterTheGame();
+        if (game.getAge() == GameStage.RestartedByKarn) {
+            playGames(game.getPhaseHandler().getPlayerTurn(), null);   // as startGame goes on after a restart
+        }
     }
 
     /**

@@ -142,6 +142,7 @@ public class Match {
 
     public void clearGamesPlayed() {
         gameOutcomes.clear();
+        outcomeBefore.clear();
         for (RegisteredPlayer p : players) {
             p.restoreDeck();
         }
