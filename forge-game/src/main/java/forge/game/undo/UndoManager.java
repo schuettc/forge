@@ -234,6 +234,22 @@ public final class UndoManager {
         return out;
     }
 
+    /**
+     * Game thread, when the game is over. Without a kept player that ends the history: a game that is over can't be
+     * restored. With one, the kept player's history stays, so a restore to one of its points puts the game back in
+     * play (the caller then runs {@link forge.game.GameAction#playOn}); the other seat's ends.
+     */
+    public synchronized void gameEnded() {
+        clearOther("The game is over");
+        if (keptPlayer != null) {
+            lastPrompted = keptPlayer;   // the player-less queries and undo(game, n) are about the kept history now
+            return;
+        }
+        stack.clear();
+        barrierReason = "The game is over";
+        justRestored = false;
+    }
+
     /** At the start of a phase or step: a barrier (see {@link #barrier}). */
     public void phaseBegin(PhaseType phase) {
         barrier("Phase Begin.");
@@ -584,7 +600,9 @@ public final class UndoManager {
     public boolean undo(Game game, int n) {
         Entry target;
         final boolean other;
+        final boolean wasOver = game.isGameOver();
         synchronized (this) {
+            if (wasOver && (keptPlayer == null || otherIsCurrent())) return false;
             if (!canUndo(n)) return false;
             other = otherIsCurrent();
             final Deque<Entry> s = other ? otherStack : stack;
@@ -610,6 +628,7 @@ public final class UndoManager {
         }
         game.getGameLog().truncateTo(target.logSize());   // drop log lines written after the checkpoint
         if (!target.memento().problems.isEmpty()) System.err.println("Undo problems: " + target.memento().problems);
+        if (wasOver && !game.isGameOver()) { game.endTakenBack(); }
         refreshViews(game);
         game.fireEvent(new GameEventSnapshotRestored(false));
         synchronized (this) {

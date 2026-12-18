@@ -625,6 +625,7 @@ public class Game {
         if (maingame == null) {
             match.addGamePlayed(this);
         }
+        undoManager.gameEnded();
 
         view.updateGameOver(this);
 
@@ -632,6 +633,18 @@ public class Game {
         if (maingame == null) {
             fireEvent(new GameEventGameOutcome(result, match.getOutcomes()));
         }
+    }
+
+    /**
+     * After an undo put back a point from before the end (see {@link UndoManager#keepFor}): the game is in play again,
+     * so its outcome comes off the match. The undo itself put back the age, the outcome, the players and their
+     * controllers, which the game's state holds.
+     */
+    public void endTakenBack() {
+        if (maingame == null) {
+            match.takeBackGamePlayed(this);
+        }
+        view.updateGameOver(this);
     }
 
     public Zone getZoneOf(final Card card) {
