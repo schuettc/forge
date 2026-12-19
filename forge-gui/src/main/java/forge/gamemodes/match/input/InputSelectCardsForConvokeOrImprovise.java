@@ -4,8 +4,11 @@ import com.google.common.collect.Maps;
 import forge.card.ColorSet;
 import forge.card.mana.ManaCost;
 import forge.card.mana.ManaCostShard;
+import forge.game.GameEntityView;
 import forge.game.card.Card;
 import forge.game.card.CardCollectionView;
+import forge.game.card.CardView;
+import forge.gamemodes.match.Selection;
 import forge.game.mana.ManaCostBeingPaid;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
@@ -15,6 +18,7 @@ import forge.player.PlayerControllerHuman;
 import forge.util.ITriggerEvent;
 import forge.util.TextUtil;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -138,6 +142,14 @@ public final class InputSelectCardsForConvokeOrImprovise extends InputSelectMany
             return Maps.newHashMap();
         }
         return chosenCards;
+    }
+
+    /** The cards it may tap, none to {@code max} of them (fewer with a max reduction), and those already chosen. */
+    @Override
+    protected Selection getSelection() {
+        final int most = maxSelectable == null ? max : Math.min(max, maxSelectable);
+        return new Selection(new ArrayList<>(CardView.getCollection(availableCards)), 0, most, List.of(),
+                new ArrayList<>(GameEntityView.getEntityCollection(chosenCards.keySet())), List.of());
     }
 
     @Override
