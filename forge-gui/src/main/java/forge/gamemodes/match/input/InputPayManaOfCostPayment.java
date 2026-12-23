@@ -51,6 +51,7 @@ public class InputPayManaOfCostPayment extends InputPayMana {
                     manaCost.decreaseShard(ManaCostShard.BLACK, 1);
                     this.phyLifeToLose += 2;
                 }
+                this.invalidateAutoPayManaSources();
             }
 
             this.showMessage();

@@ -120,6 +120,8 @@ public class ManaCostBeingPaid {
     private Map<String, Integer> xManaCostPaidByColor;
     private byte sunburstMap = 0;
     private int cntX = 0;
+    /** Life a test payment counted on for Phyrexian mana and the like; a copy starts at none. */
+    private int lifePaid = 0;
 
     /**
      * Copy constructor
@@ -176,6 +178,14 @@ public class ManaCostBeingPaid {
             }
         }
         return true;
+    }
+
+    public final int getLifePaid() {
+        return lifePaid;
+    }
+
+    public final void addLifePaid(final int life) {
+        lifePaid += life;
     }
 
     public final boolean payPhyrexian() {

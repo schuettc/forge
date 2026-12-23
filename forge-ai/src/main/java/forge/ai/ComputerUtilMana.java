@@ -639,7 +639,9 @@ public class ComputerUtilMana {
             AiCardMemory.clearMemorySet(ai, MemorySet.PAYS_TAP_COST);
             AiCardMemory.clearMemorySet(ai, MemorySet.PAYS_SAC_COST);
         }
-        adjustManaCostToAvoidNegEffects(cost, sa.getHostCard(), ai);
+        if (appliesAiManaRules(ai)) {
+            adjustManaCostToAvoidNegEffects(cost, sa.getHostCard(), ai);
+        }
 
         List<Mana> manaSpentToPay = test ? new ArrayList<>() : sa.getPayingMana();
         List<SpellAbility> paymentList = Lists.newArrayList();
@@ -738,6 +740,9 @@ public class ComputerUtilMana {
                     saList = requiredSourcesFirst(saList, cost, sa);
                 }
             }
+            if (!appliesAiManaRules(ai)) {
+                saList = lastResortSourcesLast(saList, ai);
+            }
 
             SpellAbility saPayment = saList.isEmpty() ? null : chooseManaAbility(cost, sa, ai, toPay, saList, checkPlayable || !test);
 
@@ -747,7 +752,8 @@ public class ComputerUtilMana {
                 continue;
             }
 
-            if (saPayment != null && "BlackLotus".equals(saPayment.getParam("AILogic")) && !SpecialCardAi.BlackLotus.consider(ai, sa, cost)) {
+            if (saPayment != null && isBlackLotusMana(saPayment) && (sparesLastResortMana(ai)
+                    || appliesAiManaRules(ai) && !SpecialCardAi.BlackLotus.consider(ai, sa, cost))) {
                 // since we checked this already, do not loop indefinitely checking again
                 saExcludeList.add(saPayment);
                 continue;
@@ -764,7 +770,7 @@ public class ComputerUtilMana {
                     phyLifeToPay += 2;
                 }
 
-                if (sa.hasParam("AIPhyrexianPayment")) {
+                if (appliesAiManaRules(ai) && sa.hasParam("AIPhyrexianPayment")) {
                     if ("Never".equals(sa.getParam("AIPhyrexianPayment"))) {
                         break; // unwise to pay
                     } else if (sa.getParam("AIPhyrexianPayment").startsWith("OnFatalDamage.")) {
@@ -784,7 +790,9 @@ public class ComputerUtilMana {
                     cost.decreaseShard(ManaCostShard.BLACK, 1);
                 }
 
-                if (!test) {
+                if (test) {
+                    cost.addLifePaid(2);
+                } else {
                     ai.payLife(2, sa, false);
                 }
                 continue;
@@ -895,6 +903,45 @@ public class ComputerUtilMana {
         }
 
         return paymentList;
+    }
+
+    /** Whether the player's mana checks follow the AI's own mana rules: an AI's do, a person's don't. */
+    private static boolean appliesAiManaRules(final Player ai) {
+        return ai.getController() instanceof PlayerControllerAi pc && pc.appliesAiManaRules();
+    }
+
+    private static boolean sparesLastResortMana(final Player ai) {
+        return ai.getController() instanceof PlayerControllerAi pc && pc.sparesLastResortMana();
+    }
+
+    private static boolean isBlackLotusMana(final SpellAbility ma) {
+        return "BlackLotus".equals(ma.getParam("AILogic"));
+    }
+
+    // without the AI's rules against them, a Black Lotus still goes after every other source, and a land that kills after that
+    private static Collection<SpellAbility> lastResortSourcesLast(final Collection<SpellAbility> candidates, final Player ai) {
+        final List<SpellAbility> list = new ArrayList<>(candidates);
+        list.sort(Comparator.comparingInt(ma -> dealsLethalOnTap(ai, ma.getHostCard()) ? 2 : isBlackLotusMana(ma) ? 1 : 0));
+        return list;
+    }
+
+    private static boolean dealsLethalOnTap(final Player ai, final Card card) {
+        if (!ai.canLoseLife() || ai.cantLoseForZeroOrLessLife()) {
+            return false;
+        }
+        for (Trigger t : card.getTriggers()) {
+            if (t.getMode() == TriggerType.Taps || t.getMode() == TriggerType.TapsForMana) {
+                SpellAbility trigSa = t.getOverridingAbility();
+                if (trigSa.getApi() == ApiType.DealDamage && trigSa.getParamOrDefault("Defined", "").equals("You")) {
+                    int numDamage = AbilityUtils.calculateAmount(card, trigSa.getParam("NumDmg"), null);
+                    numDamage = ai.staticReplaceDamage(numDamage, card, false);
+                    if (ai.getLife() <= numDamage) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     // a source adding several mana that is needed either way goes first, so nothing else is tapped beside it for no reason
@@ -1733,7 +1780,7 @@ public class ComputerUtilMana {
         // 3. Use lands that produce any color many
         // 4. all other sources (creature, costs, drawback, etc.)
 
-        final boolean canDieToTapDamage = ai.canLoseLife() && !ai.cantLoseForZeroOrLessLife();
+        final boolean sparesLethalLands = appliesAiManaRules(ai) || sparesLastResortMana(ai);
         for (Card card : manaSources) {
             // exclude creature sources that will tap as a part of an attack declaration
             if (card.isCreature()) {
@@ -1745,24 +1792,8 @@ public class ComputerUtilMana {
                 }
             }
             // exclude cards that will deal lethal damage when tapped
-            if (canDieToTapDamage) {
-                boolean dealsLethalOnTap = false;
-                for (Trigger t : card.getTriggers()) {
-                    if (t.getMode() == TriggerType.Taps || t.getMode() == TriggerType.TapsForMana) {
-                        SpellAbility trigSa = t.getOverridingAbility();
-                        if (trigSa.getApi() == ApiType.DealDamage && trigSa.getParamOrDefault("Defined", "").equals("You")) {
-                            int numDamage = AbilityUtils.calculateAmount(card, trigSa.getParam("NumDmg"), null);
-                            numDamage = ai.staticReplaceDamage(numDamage, card, false);
-                            if (ai.getLife() <= numDamage) {
-                                dealsLethalOnTap = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (dealsLethalOnTap) {
-                    continue;
-                }
+            if (sparesLethalLands && dealsLethalOnTap(ai, card)) {
+                continue;
             }
 
             if (card.isCreature() || card.isEnchanted()) {

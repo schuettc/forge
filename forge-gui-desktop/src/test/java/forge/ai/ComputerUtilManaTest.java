@@ -20,6 +20,7 @@ import java.util.Map;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 /**
@@ -185,5 +186,78 @@ public class ComputerUtilManaTest extends SimulationTest {
             assertTrue(canPay(p, "Centaur Courser"), "{2}{G} from two tokens and Blood Pet");
             assertFalse(canPay(p, "Hill Giant"), "{3}{R} would count Blood Pet twice");
         }, new PlayerControllerAi(p.getGame(), p, p.getLobbyPlayer()));
+    }
+
+    /** A player at this life with these permanents, untapped and ready, in their own main phase. */
+    private Player boardAtLife(final int life, final String... permanents) {
+        final Player p = sacrificeBoard(0, permanents);
+        p.setLife(life, null);
+        return p;
+    }
+
+    /** Whether the spell is payable for an AI player, and under the same AI controller with the AI's mana rules off. */
+    private void assertOnlyTheAiDeclines(final Player p, final String spell) {
+        assertFalse(canPay(p, spell), "the AI keeps its opinion on " + spell);
+        final PlayerControllerAi noRules = new PlayerControllerAi(p.getGame(), p, p.getLobbyPlayer());
+        noRules.setAppliesAiManaRules(false);
+        p.runWithController(() -> assertTrue(canPay(p, spell), spell + " is payable by the rules"), noRules);
+    }
+
+    @Test
+    public void lifeForPhyrexianManaIsTheAisToDecline() {
+        for (final String spell : new String[] { "Gut Shot", "Gitaxian Probe", "Mental Misstep" }) {
+            assertOnlyTheAiDeclines(boardAtLife(20), spell);
+        }
+    }
+
+    @Test
+    public void lifeForPhyrexianManaNeverRunsOut() {
+        final Player p = boardAtLife(2);
+        final PlayerControllerAi noRules = new PlayerControllerAi(p.getGame(), p, p.getLobbyPlayer());
+        noRules.setAppliesAiManaRules(false);
+        p.runWithController(() -> assertFalse(canPay(p, "Gut Shot"), "2 life at 2 life"), noRules);
+    }
+
+    @Test
+    public void aLotusForACheapSpellIsTheAisToDecline() {
+        assertOnlyTheAiDeclines(boardAtLife(20, "Tundra", "Black Lotus"), "Time Walk");
+        assertOnlyTheAiDeclines(boardAtLife(20, "Tundra", "Lotus Bloom"), "Time Walk");
+    }
+
+    @Test
+    public void aBonusColourIsTheAisToInsistOn() {
+        assertOnlyTheAiDeclines(boardAtLife(20, "Mountain", "Mountain"), "Tin Street Hooligan");
+    }
+
+    @Test
+    public void aLandThatKillsIsTheAisToSpare() {
+        assertOnlyTheAiDeclines(boardAtLife(1, "City of Brass"), "Lightning Bolt");
+    }
+
+    /** What an automatic payment that spares the last-resort sources uses, or null when it can't pay. */
+    private CardCollection paidWithoutLastResorts(final Player p, final String spell, final boolean spares) {
+        final SpellAbility sa = addCardToZone(spell, p, ZoneType.Hand).getFirstSpellAbility();
+        sa.setActivatingPlayer(p);
+        final PlayerControllerAi payer = new PlayerControllerAi(p.getGame(), p, p.getLobbyPlayer());
+        payer.setAppliesAiManaRules(false);
+        payer.setSparesLastResortMana(spares);
+        final CardCollection[] used = new CardCollection[1];
+        p.runWithController(() -> used[0] = ComputerUtilMana.getManaSourcesToPayCost(
+                new ManaCostBeingPaid(sa.getPayCosts().getTotalMana()), sa, p, false), payer);
+        return used[0];
+    }
+
+    @Test
+    public void lastResortSourcesAreSparedOnRequest() {
+        assertNull(paidWithoutLastResorts(boardAtLife(20, "Tundra", "Black Lotus"), "Time Walk", true));
+        assertNull(paidWithoutLastResorts(boardAtLife(1, "City of Brass"), "Lightning Bolt", true));
+        assertNotNull(paidWithoutLastResorts(boardAtLife(2, "City of Brass"), "Lightning Bolt", true));
+    }
+
+    @Test
+    public void aLotusGoesBeforeALandThatKills() {
+        final CardCollection used = paidWithoutLastResorts(boardAtLife(1, "City of Brass", "Black Lotus"), "Lightning Bolt", false);
+        assertEquals(used.size(), 1);
+        assertEquals(used.get(0).getName(), "Black Lotus");
     }
 }
