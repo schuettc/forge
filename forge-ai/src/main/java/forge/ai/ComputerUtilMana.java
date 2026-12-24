@@ -1005,10 +1005,12 @@ public class ComputerUtilMana {
         return "BlackLotus".equals(ma.getParam("AILogic"));
     }
 
-    // without the AI's rules against them, a Black Lotus still goes after every other source, and a source that kills after that
+    // without the AI's rules against them, a Black Lotus still goes after every other source, and a source that kills after
+    // that: first one that charges the last life, which damage taken before it would leave no life to pay
     private static Collection<SpellAbility> lastResortSourcesLast(final Collection<SpellAbility> candidates, final Player ai, final int lifeLeft) {
         final List<SpellAbility> list = new ArrayList<>(candidates);
-        list.sort(Comparator.comparingInt(ma -> killsOnTap(ai, ma, lifeLeft) ? 2 : isBlackLotusMana(ma) ? 1 : 0));
+        list.sort(Comparator.comparingInt(ma -> killsOnTap(ai, ma, lifeLeft) ? getLifeCost(ma) > 0 ? 2 : 3
+                : isBlackLotusMana(ma) ? 1 : 0));
         return list;
     }
 

@@ -333,6 +333,14 @@ public class ComputerUtilManaTest extends SimulationTest {
     }
 
     @Test
+    public void theLastLifePaysACostBeforeALandsDamageTakesIt() {
+        assertNotNull(paidWithoutLastResorts(boardAtLife(1, "Ancient Tomb", "Mana Confluence", "Sulfurous Springs"),
+                "Lotus Petal", "3 R", false), "Mana Confluence, then Ancient Tomb");
+        assertNotNull(paidWithoutLastResorts(boardAtLife(1, "Plains", "Mana Confluence", "Underground River"),
+                "Lotus Petal", "2 U", false), "Mana Confluence for {U}, Underground River for {C}");
+    }
+
+    @Test
     public void aPlanSaysTheLifeItTakes() {
         assertEquals(lifeLost("2", "Ancient Tomb"), 2);
         assertEquals(lifeLost("R", "City of Brass"), 1);
