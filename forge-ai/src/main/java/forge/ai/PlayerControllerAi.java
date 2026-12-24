@@ -86,6 +86,7 @@ public class PlayerControllerAi extends PlayerController {
      * hand holds a kill piece, mana sources held back for a later spell or main 2, no life for Phyrexian mana a card
      * says is unwise to pay (AIPhyrexianPayment), no Black Lotus for a cheap spell, the colour a card's bonus wants
      * (ManaNeededToAvoidNegativeEffect) made part of its cost, and no land whose damage for tapping it would kill.
+     * With them off, a payment also tries life for a Phyrexian symbol whose colour the rest of the cost needs.
      * True by default; a host that runs a person's affordability check under an AI controller (so cost adjustment asks
      * no one) turns it off.
      */

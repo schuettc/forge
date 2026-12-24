@@ -43,7 +43,7 @@ public abstract class InputPayMana extends InputSyncronizedBase {
     private final boolean wasFloatingMana;
     private final Queue<Card> delaySelectCards = new LinkedList<>();
 
-    private boolean bPaid = false;
+    protected boolean bPaid = false;
     /** null = not yet evaluated, or not payable; otherwise cards Auto would tap */
     private CardCollection autoPayManaSources = null;
     private boolean autoPayManaSourcesKnown = false;
@@ -484,9 +484,6 @@ public abstract class InputPayMana extends InputSyncronizedBase {
         autoPaySparesLastResort = sparesLastResort;
         autoPayManaSources = proc.getResult();
         autoPayLife = costCopy.getLifePaid();
-        if (autoPayLife > 0 && player.getLife() <= phyLifeToLose + autoPayLife && !player.cantLoseForZeroOrLessLife()) {
-            autoPayManaSources = null; // the life already chosen by hand is paid at the end: together they would run out
-        }
         return autoPayManaSources != null;
     }
 

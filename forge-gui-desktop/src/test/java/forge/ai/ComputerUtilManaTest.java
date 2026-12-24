@@ -236,6 +236,11 @@ public class ComputerUtilManaTest extends SimulationTest {
 
     /** What an automatic payment that spares the last-resort sources uses, or null when it can't pay. */
     private CardCollection paidWithoutLastResorts(final Player p, final String spell, final boolean spares) {
+        return paidWithoutLastResorts(p, spell, null, spares);
+    }
+
+    /** As above for this cost instead of the spell's own (null: its own). */
+    private CardCollection paidWithoutLastResorts(final Player p, final String spell, final String cost, final boolean spares) {
         final SpellAbility sa = addCardToZone(spell, p, ZoneType.Hand).getFirstSpellAbility();
         sa.setActivatingPlayer(p);
         final PlayerControllerAi payer = new PlayerControllerAi(p.getGame(), p, p.getLobbyPlayer());
@@ -243,7 +248,7 @@ public class ComputerUtilManaTest extends SimulationTest {
         payer.setSparesLastResortMana(spares);
         final CardCollection[] used = new CardCollection[1];
         p.runWithController(() -> used[0] = ComputerUtilMana.getManaSourcesToPayCost(
-                new ManaCostBeingPaid(sa.getPayCosts().getTotalMana()), sa, p, false), payer);
+                new ManaCostBeingPaid(cost == null ? sa.getPayCosts().getTotalMana() : new ManaCost(new ManaCostParser(cost))), sa, p, false), payer);
         return used[0];
     }
 
@@ -259,5 +264,32 @@ public class ComputerUtilManaTest extends SimulationTest {
         final CardCollection used = paidWithoutLastResorts(boardAtLife(1, "City of Brass", "Black Lotus"), "Lightning Bolt", false);
         assertEquals(used.size(), 1);
         assertEquals(used.get(0).getName(), "Black Lotus");
+    }
+
+    @Test
+    public void lifeForASymbolWhoseColourTheRestNeedsIsNotTheAisWay() {
+        assertOnlyTheAiDeclines(boardAtLife(20, "Swamp"), "Vault Skirge");
+        assertOnlyTheAiDeclines(boardAtLife(20, "Forest", "Forest", "Forest"), "Birthing Pod");
+    }
+
+    @Test
+    public void owedLifeCountsAgainstALandThatKills() {
+        final Player p = boardAtLife(3, "City of Brass", "Llanowar Elves");
+        p.getCreaturesInPlay().forEach(c -> c.setSickness(false));
+        p.addLifeOwed(2);
+        final CardCollection used = paidWithoutLastResorts(p, "Lotus Petal", "1", true);
+        assertEquals(used.size(), 1);
+        assertEquals(used.get(0).getName(), "Llanowar Elves");
+        assertNull(paidWithoutLastResorts(p, "Lotus Petal", "2", true), "the second mana would take the City");
+    }
+
+    @Test
+    public void aPlanCountsItsOwnDamageAndLife() {
+        assertNull(paidWithoutLastResorts(boardAtLife(2, "City of Brass", "City of Brass"), "Lotus Petal", "2", true),
+                "two Cities at 2 life");
+        assertNull(paidWithoutLastResorts(boardAtLife(3, "City of Brass"), "Lotus Petal", "1 B/P", true),
+                "2 life for the symbol and the City's 1");
+        assertNull(paidWithoutLastResorts(boardAtLife(3, "Mana Confluence"), "Lotus Petal", "1 B/P", false),
+                "2 life for the symbol and Mana Confluence's 1");
     }
 }

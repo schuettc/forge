@@ -580,8 +580,19 @@ public class Player extends GameEntity implements Comparable<Player> {
         return isInGame() && !getSharedTeam().anyMatch(StaticAbilityCantGainLosePayLife::anyCantLoseLife);
     }
 
+    /** Life the player has chosen to pay for a cost still being paid: no other payment may spend it. */
+    private int lifeOwed = 0;
+
+    public final int getLifeOwed() {
+        return lifeOwed;
+    }
+
+    public final void addLifeOwed(final int amount) {
+        lifeOwed += amount;
+    }
+
     public final boolean canPayLife(final int lifePayment, final boolean effect, SpellAbility cause) {
-        if (lifePayment > 0 && life < lifePayment) {
+        if (lifePayment > 0 && life - lifeOwed < lifePayment) {
             return false;
         }
         return lifePayment <= 0 || !StaticAbilityCantGainLosePayLife.anyCantPayLife(this, effect, cause)
