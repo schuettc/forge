@@ -1060,6 +1060,17 @@ public class MagicStack /* extends MyObservable */ implements Iterable<SpellAbil
         return thisTurnActivated;
     }
 
+    /** The triggered abilities on the stack, and those on their way there. */
+    public final List<SpellAbility> getTriggersOnStack() {
+        final List<SpellAbility> res = Lists.newArrayList();
+        stack.forEach(si -> res.add(si.getSpellAbility()));
+        frozenStack.forEach(si -> res.add(si.getSpellAbility()));
+        res.addAll(simultaneousStackEntryList);
+        res.addAll(activePlayerSAs);
+        res.removeIf(sa -> !sa.isTrigger());
+        return res;
+    }
+
     public final boolean hasSourceOnStack(final Card source, final Predicate<SpellAbility> pred) {
         if (source == null) {
             return false;
