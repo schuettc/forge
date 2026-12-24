@@ -628,6 +628,24 @@ public class ComputerUtilMana {
 
     // returns null if unpayable
     private static List<SpellAbility> payManaCost(final ManaCostBeingPaid cost, final SpellAbility sa, final Player ai, final boolean test, boolean checkPlayable, boolean effect) {
+        int symbolsForLife = 0;
+        if (!appliesAiManaRules(ai) && cost.containsPhyrexianMana()) {
+            // a coloured source goes to a Phyrexian symbol first: when that leaves the rest unpaid (Gut Shot under Thorn of
+            // Amethyst with one Mountain), pay life for as few symbols as it takes
+            final int symbols = (int) cost.getUnpaidShards().stream().filter(ManaCostShard::isPhyrexian).count();
+            while (symbolsForLife <= symbols
+                    && payManaCost(new ManaCostBeingPaid(cost), sa, ai, true, checkPlayable, effect, symbolsForLife) == null) {
+                symbolsForLife++;
+            }
+            if (symbolsForLife > symbols) {
+                symbolsForLife = 0;
+            }
+        }
+        return payManaCost(cost, sa, ai, test, checkPlayable, effect, symbolsForLife);
+    }
+
+    /** @param symbolsForLife how many Phyrexian symbols to pay with life before anything else */
+    private static List<SpellAbility> payManaCost(final ManaCostBeingPaid cost, final SpellAbility sa, final Player ai, final boolean test, boolean checkPlayable, boolean effect, final int symbolsForLife) {
         if ((sa.isOffering() && sa.getSacrificedAsOffering() == null) || (sa.isEmerge() && sa.getSacrificedAsEmerge() == null)) {
             // nothing was chosen
             return null;
@@ -639,7 +657,9 @@ public class ComputerUtilMana {
             AiCardMemory.clearMemorySet(ai, MemorySet.PAYS_TAP_COST);
             AiCardMemory.clearMemorySet(ai, MemorySet.PAYS_SAC_COST);
         }
-        adjustManaCostToAvoidNegEffects(cost, sa.getHostCard(), ai);
+        if (appliesAiManaRules(ai)) {
+            adjustManaCostToAvoidNegEffects(cost, sa.getHostCard(), ai);
+        }
 
         List<Mana> manaSpentToPay = test ? new ArrayList<>() : sa.getPayingMana();
         List<SpellAbility> paymentList = Lists.newArrayList();
@@ -662,20 +682,43 @@ public class ComputerUtilMana {
             StaticAbilityManaConvert.manaConvert(manapool, ai, sa.getHostCard(), effect && !sa.isCastFromPlayEffect() ? null : sa);
         }
 
+        // a person's payment also counts the damage its sources deal, and takes its life only once the rest is paid; an
+        // AI's keeps to its own checks
+        final boolean countsDamage = !appliesAiManaRules(ai) || sparesLastResortMana(ai);
+        final List<ManaCostShard> shardsForLife = new ArrayList<>();
+        int phyLifeToPay = 2;
+        for (int i = 0; i < symbolsForLife; i++) {
+            if (!ai.canPayLife(phyLifeToPay, false, sa)
+                    || (ai.getLife() - ai.getLifeOwed() <= phyLifeToPay && !ai.cantLoseForZeroOrLessLife())) {
+                settleLife(cost, sa, ai, shardsForLife);
+                return null;
+            }
+            final ManaCostShard symbol = cost.getUnpaidShards().stream().filter(ManaCostShard::isPhyrexian).findFirst().get();
+            cost.decreaseShard(symbol, 1);
+            if (test) {
+                phyLifeToPay += 2;
+                cost.addLifePaid(2);
+            } else {
+                shardsForLife.add(symbol);
+                ai.addLifeOwed(2);
+            }
+        }
+
         // not worth checking if it makes sense to not spend floating first
         if (manapool.payManaCostFromPool(cost, sa, test, manaSpentToPay)) {
             CostPayment.handleOfferings(sa, test, cost.isPaid());
+            settleLife(cost, sa, ai, shardsForLife);
             // paid all from floating mana
             return paymentList;
         }
 
-        int phyLifeToPay = 2;
         boolean purePhyrexian = cost.containsOnlyPhyrexianMana();
         boolean hasConverge = sa.getHostCard().hasConverge();
         Multimap<ManaCostShard, SpellAbility> sourcesForShards = getSourcesForShards(cost, sa, ai, test, checkPlayable, hasConverge);
 
         int testEnergyPool = ai.getCounters(CounterEnumType.ENERGY);
         int testLifeSpent = 0;
+        int damageToCome = 0;
         ManaCostShard toPay = null;
         List<SpellAbility> saExcludeList = new ArrayList<>();
 
@@ -738,6 +781,12 @@ public class ComputerUtilMana {
                     saList = requiredSourcesFirst(saList, cost, sa);
                 }
             }
+            // what would be left with every trigger resolved and life paid for every other Phyrexian symbol still owed
+            final int lifeLeft = !countsDamage ? 0 : ai.getLife() - ai.getLifeOwed() - (phyLifeToPay - 2) - testLifeSpent
+                    - damageToCome - lifeStillOwed(cost, toPay);
+            if (!appliesAiManaRules(ai)) {
+                saList = lastResortSourcesLast(saList, ai, lifeLeft);
+            }
 
             SpellAbility saPayment = saList.isEmpty() ? null : chooseManaAbility(cost, sa, ai, toPay, saList, checkPlayable || !test);
 
@@ -747,16 +796,24 @@ public class ComputerUtilMana {
                 continue;
             }
 
-            if (saPayment != null && "BlackLotus".equals(saPayment.getParam("AILogic")) && !SpecialCardAi.BlackLotus.consider(ai, sa, cost)) {
+            if (saPayment != null && isBlackLotusMana(saPayment) && (sparesLastResortMana(ai)
+                    || appliesAiManaRules(ai) && !SpecialCardAi.BlackLotus.consider(ai, sa, cost))) {
                 // since we checked this already, do not loop indefinitely checking again
                 saExcludeList.add(saPayment);
                 continue;
             }
 
+            if (saPayment != null && countsDamage && (sparesLastResortMana(ai) && killsOnTap(ai, saPayment, lifeLeft)
+                    || hurtsOutOfOwedLife(ai, saPayment, phyLifeToPay - 2, testLifeSpent))) {
+                saExcludeList.add(saPayment);
+                continue;
+            }
+
             if (saPayment == null) {
+                final int lifeSpent = countsDamage ? testLifeSpent : 0;
                 boolean lifeInsteadOfBlack = toPay.isBlack() && ai.hasKeyword("PayLifeInsteadOf:B");
-                if ((!toPay.isPhyrexian() && !lifeInsteadOfBlack) || !ai.canPayLife(phyLifeToPay, false, sa)
-                        || (ai.getLife() <= phyLifeToPay && !ai.cantLoseForZeroOrLessLife())) {
+                if ((!toPay.isPhyrexian() && !lifeInsteadOfBlack) || !ai.canPayLife(phyLifeToPay + lifeSpent, false, sa)
+                        || (ai.getLife() - ai.getLifeOwed() - lifeSpent <= phyLifeToPay && !ai.cantLoseForZeroOrLessLife())) {
                     // cannot pay
                     break;
                 }
@@ -764,7 +821,7 @@ public class ComputerUtilMana {
                     phyLifeToPay += 2;
                 }
 
-                if (sa.hasParam("AIPhyrexianPayment")) {
+                if (appliesAiManaRules(ai) && sa.hasParam("AIPhyrexianPayment")) {
                     if ("Never".equals(sa.getParam("AIPhyrexianPayment"))) {
                         break; // unwise to pay
                     } else if (sa.getParam("AIPhyrexianPayment").startsWith("OnFatalDamage.")) {
@@ -773,6 +830,14 @@ public class ComputerUtilMana {
                             break; // no one to finish with the gut shot
                         }
                     }
+                }
+
+                if (countsDamage && !test) {
+                    final ManaCostShard symbol = toPay.isPhyrexian() ? toPay : ManaCostShard.BLACK;
+                    cost.decreaseShard(symbol, 1);
+                    shardsForLife.add(symbol);
+                    ai.addLifeOwed(2);
+                    continue;
                 }
 
                 if (toPay.isPhyrexian()) {
@@ -784,13 +849,15 @@ public class ComputerUtilMana {
                     cost.decreaseShard(ManaCostShard.BLACK, 1);
                 }
 
-                if (!test) {
+                if (test) {
+                    cost.addLifePaid(2);
+                } else {
                     ai.payLife(2, sa, false);
                 }
                 continue;
             }
 
-            if (test && saPayment != null && !canPayTestLifeCost(ai, saPayment, testLifeSpent)) {
+            if (test && saPayment != null && !canPayTestLifeCost(ai, saPayment, testLifeSpent + (countsDamage ? phyLifeToPay - 2 : 0))) {
                 saExcludeList.add(saPayment);
                 continue;
             }
@@ -813,6 +880,12 @@ public class ComputerUtilMana {
             }
 
             paymentList.add(saPayment);
+            if (countsDamage) {
+                damageToCome += damageFromTapTriggers(ai, saPayment.getHostCard());
+                if (test) {
+                    testLifeSpent += damageFromManaAbility(ai, saPayment);
+                }
+            }
             if (saPayment.getPayCosts().hasTapCost()) {
                 AiCardMemory.rememberCard(ai, saPayment.getHostCard(), MemorySet.PAYS_TAP_COST);
             }
@@ -864,6 +937,7 @@ public class ComputerUtilMana {
         }
 
         CostPayment.handleOfferings(sa, test, cost.isPaid());
+        settleLife(cost, sa, ai, shardsForLife);
 
 //        if (DEBUG_MANA_PAYMENT) {
 //            System.err.printf("%s > [%s] payment has %s (%s +%d) for (%s) %s:%n\t%s%n%n",
@@ -895,6 +969,93 @@ public class ComputerUtilMana {
         }
 
         return paymentList;
+    }
+
+    /** Whether the player's mana checks follow the AI's own mana rules: an AI's do, a person's don't. */
+    private static boolean appliesAiManaRules(final Player ai) {
+        return ai.getController() instanceof PlayerControllerAi pc && pc.appliesAiManaRules();
+    }
+
+    private static boolean sparesLastResortMana(final Player ai) {
+        return ai.getController() instanceof PlayerControllerAi pc && pc.sparesLastResortMana();
+    }
+
+    private static boolean isBlackLotusMana(final SpellAbility ma) {
+        return "BlackLotus".equals(ma.getParam("AILogic"));
+    }
+
+    // without the AI's rules against them, a Black Lotus still goes after every other source, and a land that kills after that
+    private static Collection<SpellAbility> lastResortSourcesLast(final Collection<SpellAbility> candidates, final Player ai, final int lifeLeft) {
+        final List<SpellAbility> list = new ArrayList<>(candidates);
+        list.sort(Comparator.comparingInt(ma -> killsOnTap(ai, ma, lifeLeft) ? 2 : isBlackLotusMana(ma) ? 1 : 0));
+        return list;
+    }
+
+    /**
+     * Ends the life part of a person's payment: with the rest of the cost paid the life is lost, else none is and the
+     * cost asks for those symbols again.
+     */
+    private static void settleLife(final ManaCostBeingPaid cost, final SpellAbility sa, final Player ai, final List<ManaCostShard> shardsForLife) {
+        if (shardsForLife.isEmpty()) {
+            return;
+        }
+        final int life = 2 * shardsForLife.size();
+        ai.addLifeOwed(-life);
+        if (cost.isPaid() && ai.payLife(life, sa, false)) {
+            shardsForLife.stream().filter(ManaCostShard::isPhyrexian).forEach(s -> sa.setSpendPhyrexianMana(true));
+        } else {
+            shardsForLife.forEach(s -> cost.increaseShard(s, 1));
+        }
+    }
+
+    /** Whether the damage of a mana ability would leave the player less life than this payment and what is owed take. */
+    private static boolean hurtsOutOfOwedLife(final Player ai, final SpellAbility ma, final int lifePlanned, final int lifeSpent) {
+        final int owed = ai.getLifeOwed() + lifePlanned;
+        final int damage = owed > 0 ? damageFromManaAbility(ai, ma) : 0;
+        return damage > 0 && ai.getLife() - lifeSpent - damage < owed;
+    }
+
+    /** The life the cost may still take: 2 for each Phyrexian symbol, but not for the one {@code toPay} pays with mana. */
+    private static int lifeStillOwed(final ManaCostBeingPaid cost, final ManaCostShard toPay) {
+        final int symbols = (int) cost.getUnpaidShards().stream().filter(ManaCostShard::isPhyrexian).count();
+        return 2 * (toPay.isPhyrexian() ? symbols - 1 : symbols);
+    }
+
+    private static boolean killsOnTap(final Player ai, final SpellAbility ma, final int lifeLeft) {
+        final int damage = damageFromTapTriggers(ai, ma.getHostCard()) + damageFromManaAbility(ai, ma);
+        return damage > 0 && lifeLeft <= damage && ai.canLoseLife() && !ai.cantLoseForZeroOrLessLife();
+    }
+
+    private static boolean dealsLethalOnTap(final Player ai, final Card card) {
+        final int damage = damageFromTapTriggers(ai, card);
+        return damage > 0 && ai.getLife() <= damage && ai.canLoseLife() && !ai.cantLoseForZeroOrLessLife();
+    }
+
+    /** The damage a mana ability deals its player as it resolves (a painland's coloured mana, Ancient Tomb). */
+    public static int damageFromManaAbility(final Player player, final SpellAbility ma) {
+        int damage = 0;
+        for (AbilitySub sub = ma.getSubAbility(); sub != null; sub = sub.getSubAbility()) {
+            damage += damageToSelf(player, ma.getHostCard(), sub);
+        }
+        return damage;
+    }
+
+    /** The damage a card's triggers deal the player who taps it for mana (City of Brass). */
+    private static int damageFromTapTriggers(final Player ai, final Card card) {
+        int damage = 0;
+        for (Trigger t : card.getTriggers()) {
+            if (t.getMode() == TriggerType.Taps || t.getMode() == TriggerType.TapsForMana) {
+                damage += damageToSelf(ai, card, t.getOverridingAbility());
+            }
+        }
+        return damage;
+    }
+
+    private static int damageToSelf(final Player ai, final Card card, final SpellAbility sa) {
+        if (sa.getApi() != ApiType.DealDamage || !sa.getParamOrDefault("Defined", "").equals("You")) {
+            return 0;
+        }
+        return ai.staticReplaceDamage(AbilityUtils.calculateAmount(card, sa.getParam("NumDmg"), sa), card, false);
     }
 
     // a source adding several mana that is needed either way goes first, so nothing else is tapped beside it for no reason
@@ -1733,7 +1894,7 @@ public class ComputerUtilMana {
         // 3. Use lands that produce any color many
         // 4. all other sources (creature, costs, drawback, etc.)
 
-        final boolean canDieToTapDamage = ai.canLoseLife() && !ai.cantLoseForZeroOrLessLife();
+        final boolean sparesLethalLands = appliesAiManaRules(ai);
         for (Card card : manaSources) {
             // exclude creature sources that will tap as a part of an attack declaration
             if (card.isCreature()) {
@@ -1745,24 +1906,8 @@ public class ComputerUtilMana {
                 }
             }
             // exclude cards that will deal lethal damage when tapped
-            if (canDieToTapDamage) {
-                boolean dealsLethalOnTap = false;
-                for (Trigger t : card.getTriggers()) {
-                    if (t.getMode() == TriggerType.Taps || t.getMode() == TriggerType.TapsForMana) {
-                        SpellAbility trigSa = t.getOverridingAbility();
-                        if (trigSa.getApi() == ApiType.DealDamage && trigSa.getParamOrDefault("Defined", "").equals("You")) {
-                            int numDamage = AbilityUtils.calculateAmount(card, trigSa.getParam("NumDmg"), null);
-                            numDamage = ai.staticReplaceDamage(numDamage, card, false);
-                            if (ai.getLife() <= numDamage) {
-                                dealsLethalOnTap = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (dealsLethalOnTap) {
-                    continue;
-                }
+            if (sparesLethalLands && dealsLethalOnTap(ai, card)) {
+                continue;
             }
 
             if (card.isCreature() || card.isEnchanted()) {
@@ -2089,7 +2234,7 @@ public class ComputerUtilMana {
         if (player.cantLoseForZeroOrLessLife()) {
             minimumLife = 0;
         }
-        return player.getLife() - lifeAlreadySpent - lifeCost >= minimumLife;
+        return player.getLife() - player.getLifeOwed() - lifeAlreadySpent - lifeCost >= minimumLife;
     }
 
     // Returns basic mana abilities plus "reflected mana" abilities

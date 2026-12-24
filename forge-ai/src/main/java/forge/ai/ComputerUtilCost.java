@@ -246,7 +246,7 @@ public class ComputerUtilCost {
                     remainingLife = Integer.parseInt(sourceAbility.getParam("AILifeThreshold"));
                 }
 
-                if (ai.getLife() - amount < remainingLife && !ai.cantLoseForZeroOrLessLife()) {
+                if (ai.getLife() - ai.getLifeOwed() - amount < remainingLife && !ai.cantLoseForZeroOrLessLife()) {
                     return false;
                 }
             }

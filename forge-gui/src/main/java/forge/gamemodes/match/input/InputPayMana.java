@@ -43,10 +43,15 @@ public abstract class InputPayMana extends InputSyncronizedBase {
     private final boolean wasFloatingMana;
     private final Queue<Card> delaySelectCards = new LinkedList<>();
 
-    private boolean bPaid = false;
+    protected boolean bPaid = false;
     /** null = not yet evaluated, or not payable; otherwise cards Auto would tap */
     private CardCollection autoPayManaSources = null;
     private boolean autoPayManaSourcesKnown = false;
+    /** The life the Auto button would pay beside tapping {@link #autoPayManaSources}. */
+    private int autoPayLife = 0;
+    /** Whether {@link #autoPayManaSources} keep to the AI's own mana rules and spare the last-resort sources. */
+    private boolean autoPayAiRules = true;
+    private boolean autoPaySparesLastResort = true;
 
     private boolean locked = false;
 
@@ -209,6 +214,7 @@ public abstract class InputPayMana extends InputSyncronizedBase {
         if (player.getManaPool().tryPayCostWithColor(colorCode, saPaidFor, manaCost, saPaidFor.getPayingMana())) {
             // Record paying mana from pool here
             getController().macros().addRememberedAction(new PayManaFromPoolAction(colorCode));
+            invalidateAutoPayManaSources();
             showMessage();
         }
     }
@@ -355,10 +361,8 @@ public abstract class InputPayMana extends InputSyncronizedBase {
                     if (restrictionsMet && !player.getController().isFullControl(FullControlFlag.NoPaymentFromManaAbility)) {
                         player.getManaPool().payManaFromAbility(saPaidFor, manaCost, chosen);
                     }
-                    if (!restrictionsMet || chosen.getPayCosts().hasManaCost()) {
-                        // force refresh in case too much mana got spent
-                        invalidateAutoPayManaSources();
-                    }
+                    // what is left to pay has changed, and so has what Auto would use for it
+                    invalidateAutoPayManaSources();
                 }
             } finally {
                 // Need to call this to unlock, and to set the buttons if a render was skipped while busy
@@ -385,8 +389,11 @@ public abstract class InputPayMana extends InputSyncronizedBase {
         return true;
     }
 
-    protected void runAsAi(Runnable proc) {
-        player.runWithController(proc, new PlayerControllerAi(game, player, player.getOriginalLobbyPlayer()));
+    private void runAsAi(Runnable proc, boolean aiRules, boolean sparesLastResort) {
+        PlayerControllerAi payer = new PlayerControllerAi(game, player, player.getOriginalLobbyPlayer());
+        payer.setAppliesAiManaRules(aiRules);
+        payer.setSparesLastResortMana(sparesLastResort);
+        player.runWithController(proc, payer);
     }
 
     @Override
@@ -397,7 +404,8 @@ public abstract class InputPayMana extends InputSyncronizedBase {
             final Runnable proc = () -> ComputerUtilMana.payManaCost(manaCost, saPaidFor, player, effect);
             //must run in game thread as certain payment actions can only be automated there
             game.getAction().invoke(() -> {
-                runAsAi(proc);
+                ensureAutoPayManaSources();
+                runAsAi(proc, autoPayAiRules, autoPaySparesLastResort);
                 onStateChanged();
             });
         }
@@ -446,7 +454,7 @@ public abstract class InputPayMana extends InputSyncronizedBase {
     protected abstract void done();
     protected abstract String getMessage();
 
-    private void invalidateAutoPayManaSources() {
+    protected final void invalidateAutoPayManaSources() {
         autoPayManaSourcesKnown = false;
         autoPayManaSources = null;
     }
@@ -455,6 +463,15 @@ public abstract class InputPayMana extends InputSyncronizedBase {
         if (autoPayManaSourcesKnown) {
             return;
         }
+        // as the AI would pay; then without its opinions; and only when nothing else pays, with a Black Lotus or a land
+        // whose damage for tapping it would kill
+        if (!planAutoPay(true, true) && !planAutoPay(false, true)) {
+            planAutoPay(false, false);
+        }
+        autoPayManaSourcesKnown = true;
+    }
+
+    private boolean planAutoPay(boolean aiRules, boolean sparesLastResort) {
         final ManaCostBeingPaid costCopy = new ManaCostBeingPaid(manaCost);
         Evaluator<CardCollection> proc = new Evaluator<>() {
             @Override
@@ -462,9 +479,12 @@ public abstract class InputPayMana extends InputSyncronizedBase {
                 return ComputerUtilMana.getManaSourcesToPayCost(costCopy, saPaidFor, player, effect);
             }
         };
-        runAsAi(proc);
+        runAsAi(proc, aiRules, sparesLastResort);
+        autoPayAiRules = aiRules;
+        autoPaySparesLastResort = sparesLastResort;
         autoPayManaSources = proc.getResult();
-        autoPayManaSourcesKnown = true;
+        autoPayLife = costCopy.getLifePaid();
+        return autoPayManaSources != null;
     }
 
     @Override

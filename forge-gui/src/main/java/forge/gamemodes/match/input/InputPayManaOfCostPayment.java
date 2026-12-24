@@ -43,14 +43,15 @@ public class InputPayManaOfCostPayment extends InputPayMana {
     @Override
     protected final void onPlayerSelected(Player selected, final ITriggerEvent triggerEvent) {
         if (player == selected) {
-            if (player.canPayLife(this.phyLifeToLose + 2, this.effect, saPaidFor)) {
+            if (player.canPayLife(2, this.effect, saPaidFor)) {
                 if (manaCost.payPhyrexian()) {
                     saPaidFor.setSpendPhyrexianMana(true);
-                    this.phyLifeToLose += 2;
+                    this.oweLife();
                 } else if (player.hasKeyword("PayLifeInsteadOf:B") && manaCost.hasAnyKind(ManaAtom.BLACK)) {
                     manaCost.decreaseShard(ManaCostShard.BLACK, 1);
-                    this.phyLifeToLose += 2;
+                    this.oweLife();
                 }
+                this.invalidateAutoPayManaSources();
             }
 
             this.showMessage();
@@ -59,9 +60,32 @@ public class InputPayManaOfCostPayment extends InputPayMana {
 
     @Override
     protected void done() {
-        if (this.phyLifeToLose > 0) {
-            player.payLife(this.phyLifeToLose, saPaidFor, this.effect);
+        final int life = this.phyLifeToLose;
+        this.releaseLife();
+        if (life > 0 && !player.payLife(life, saPaidFor, this.effect)) {
+            bPaid = false; // something took the life meanwhile: the cost isn't paid, as if cancelled
+            saPaidFor.setSpendPhyrexianMana(false);
         }
+    }
+
+    /** The life is lost once the cost is covered; until then nothing else may spend it. */
+    private void oweLife() {
+        this.phyLifeToLose += 2;
+        player.addLifeOwed(2);
+    }
+
+    private void releaseLife() {
+        player.addLifeOwed(-this.phyLifeToLose);
+        this.phyLifeToLose = 0;
+    }
+
+    @Override
+    protected void onStop() {
+        if (this.phyLifeToLose > 0) { // cancelled
+            this.releaseLife();
+            saPaidFor.setSpendPhyrexianMana(false);
+        }
+        super.onStop();
     }
 
     @Override
