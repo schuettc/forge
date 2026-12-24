@@ -122,6 +122,8 @@ public class ManaCostBeingPaid {
     private int cntX = 0;
     /** Life a test payment counted on for Phyrexian mana and the like; a copy starts at none. */
     private int lifePaid = 0;
+    /** All the life a person's test payment would take, {@link #lifePaid} and its lands' costs and damage; a copy starts at none. */
+    private int lifeLost = 0;
 
     /**
      * Copy constructor
@@ -186,6 +188,14 @@ public class ManaCostBeingPaid {
 
     public final void addLifePaid(final int life) {
         lifePaid += life;
+    }
+
+    public final int getLifeLost() {
+        return lifeLost;
+    }
+
+    public final void addLifeLost(final int life) {
+        lifeLost += life;
     }
 
     public final boolean payPhyrexian() {

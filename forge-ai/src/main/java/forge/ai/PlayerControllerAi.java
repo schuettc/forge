@@ -85,8 +85,11 @@ public class PlayerControllerAi extends PlayerController {
      * Whether mana checks under this controller apply the AI's own mana rules: no discard-cost mana ability while the
      * hand holds a kill piece, mana sources held back for a later spell or main 2, no life for Phyrexian mana a card
      * says is unwise to pay (AIPhyrexianPayment), no Black Lotus for a cheap spell, the colour a card's bonus wants
-     * (ManaNeededToAvoidNegativeEffect) made part of its cost, and no land whose damage for tapping it would kill.
-     * With them off, a payment also tries life for a Phyrexian symbol whose colour the rest of the cost needs.
+     * (ManaNeededToAvoidNegativeEffect) made part of its cost, no land whose damage for tapping it would kill, no mana
+     * ability whose drawback the AI thinks unwise (Ancient Tomb at 5 life), and no life paid that leaves less than 1, or
+     * than the ability's AILifeThreshold.
+     * With them off, life may be paid down to 0 (unless {@link #sparesLastResortMana}), and a payment also tries life for a
+     * Phyrexian symbol whose colour the rest of the cost needs.
      * True by default; a host that runs a person's affordability check under an AI controller (so cost adjustment asks
      * no one) turns it off.
      */
@@ -101,9 +104,10 @@ public class PlayerControllerAi extends PlayerController {
     private boolean sparesLastResortMana = false;
 
     /**
-     * Whether mana checks under this controller leave out the sources a player gives up last, whatever the AI's own
-     * mana rules say: a Black Lotus, and a land whose damage for tapping it would kill them. False by default; a
-     * person's automatic payment turns it on to look for a way to pay without them first.
+     * Whether mana checks under this controller leave out what a player gives up last, whatever the AI's own mana rules
+     * say: a Black Lotus, and the last point of life, whether it goes to a source's damage, to its life cost or to a
+     * Phyrexian symbol. False by default; a person's automatic payment turns it on to look for a way to pay without them
+     * first.
      */
     public boolean sparesLastResortMana() {
         return sparesLastResortMana;

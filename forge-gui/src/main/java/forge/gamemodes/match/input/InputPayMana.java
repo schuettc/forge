@@ -49,6 +49,8 @@ public abstract class InputPayMana extends InputSyncronizedBase {
     private boolean autoPayManaSourcesKnown = false;
     /** The life the Auto button would pay beside tapping {@link #autoPayManaSources}. */
     private int autoPayLife = 0;
+    /** The life total the Auto button would leave, with everything paid and every source's damage dealt. */
+    private int autoPayLifeLeft = 0;
     /** Whether {@link #autoPayManaSources} keep to the AI's own mana rules and spare the last-resort sources. */
     private boolean autoPayAiRules = true;
     private boolean autoPaySparesLastResort = true;
@@ -463,8 +465,8 @@ public abstract class InputPayMana extends InputSyncronizedBase {
         if (autoPayManaSourcesKnown) {
             return;
         }
-        // as the AI would pay; then without its opinions; and only when nothing else pays, with a Black Lotus or a land
-        // whose damage for tapping it would kill
+        // as the AI would pay; then without its opinions; and only when nothing else pays, with a Black Lotus or the last
+        // of the player's life
         if (!planAutoPay(true, true) && !planAutoPay(false, true)) {
             planAutoPay(false, false);
         }
@@ -484,6 +486,7 @@ public abstract class InputPayMana extends InputSyncronizedBase {
         autoPaySparesLastResort = sparesLastResort;
         autoPayManaSources = proc.getResult();
         autoPayLife = costCopy.getLifePaid();
+        autoPayLifeLeft = player.getLife() - player.getLifeOwed() - costCopy.getLifeLost();
         return autoPayManaSources != null;
     }
 

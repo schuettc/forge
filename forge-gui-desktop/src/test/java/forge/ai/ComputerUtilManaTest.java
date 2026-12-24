@@ -212,10 +212,10 @@ public class ComputerUtilManaTest extends SimulationTest {
 
     @Test
     public void lifeForPhyrexianManaNeverRunsOut() {
-        final Player p = boardAtLife(2);
+        final Player p = boardAtLife(1);
         final PlayerControllerAi noRules = new PlayerControllerAi(p.getGame(), p, p.getLobbyPlayer());
         noRules.setAppliesAiManaRules(false);
-        p.runWithController(() -> assertFalse(canPay(p, "Gut Shot"), "2 life at 2 life"), noRules);
+        p.runWithController(() -> assertFalse(canPay(p, "Gut Shot"), "2 life at 1 life"), noRules);
     }
 
     @Test
@@ -234,6 +234,32 @@ public class ComputerUtilManaTest extends SimulationTest {
         assertOnlyTheAiDeclines(boardAtLife(1, "City of Brass"), "Lightning Bolt");
     }
 
+    @Test
+    public void aLandsDamageIsTheAisToDecline() {
+        for (final int life : new int[] { 3, 1 }) {
+            assertOnlyTheAiDeclines(boardAtLife(life, "Underground River"), "Ponder");
+        }
+        for (final int life : new int[] { 5, 2 }) {
+            assertOnlyTheAiDeclines(boardAtLife(life, "Ancient Tomb"), "Mind Stone");
+        }
+    }
+
+    @Test
+    public void theLastLifeIsTheAisToKeep() {
+        assertOnlyTheAiDeclines(boardAtLife(2), "Gut Shot");
+        assertOnlyTheAiDeclines(boardAtLife(4, "Swamp"), "Dismember");
+        assertOnlyTheAiDeclines(boardAtLife(1, "Mana Confluence"), "Lightning Bolt");
+        assertOnlyTheAiDeclines(boardAtLife(2, "Boseiju, Who Shelters All", "Wastes"), "Mind Stone");
+    }
+
+    @Test
+    public void anAisViewOfAPersonsLastLifeStays() {
+        // an AI reads its opponent's mana with this estimate, under the person's own controller
+        final Player p = boardAtLife(1, "Mana Confluence");
+        p.dangerouslySetController(new PlayerControllerForTests(p.getGame(), p, p.getLobbyPlayer()));
+        assertEquals(ComputerUtilMana.getAvailableManaEstimate(p), 0);
+    }
+
     /** What an automatic payment that spares the last-resort sources uses, or null when it can't pay. */
     private CardCollection paidWithoutLastResorts(final Player p, final String spell, final boolean spares) {
         return paidWithoutLastResorts(p, spell, null, spares);
@@ -243,12 +269,16 @@ public class ComputerUtilManaTest extends SimulationTest {
     private CardCollection paidWithoutLastResorts(final Player p, final String spell, final String cost, final boolean spares) {
         final SpellAbility sa = addCardToZone(spell, p, ZoneType.Hand).getFirstSpellAbility();
         sa.setActivatingPlayer(p);
+        return paidWithoutLastResorts(p, sa,
+                new ManaCostBeingPaid(cost == null ? sa.getPayCosts().getTotalMana() : new ManaCost(new ManaCostParser(cost))), spares);
+    }
+
+    private CardCollection paidWithoutLastResorts(final Player p, final SpellAbility sa, final ManaCostBeingPaid toPay, final boolean spares) {
         final PlayerControllerAi payer = new PlayerControllerAi(p.getGame(), p, p.getLobbyPlayer());
         payer.setAppliesAiManaRules(false);
         payer.setSparesLastResortMana(spares);
         final CardCollection[] used = new CardCollection[1];
-        p.runWithController(() -> used[0] = ComputerUtilMana.getManaSourcesToPayCost(
-                new ManaCostBeingPaid(cost == null ? sa.getPayCosts().getTotalMana() : new ManaCost(new ManaCostParser(cost))), sa, p, false), payer);
+        p.runWithController(() -> used[0] = ComputerUtilMana.getManaSourcesToPayCost(toPay, sa, p, false), payer);
         return used[0];
     }
 
@@ -264,6 +294,51 @@ public class ComputerUtilManaTest extends SimulationTest {
         final CardCollection used = paidWithoutLastResorts(boardAtLife(1, "City of Brass", "Black Lotus"), "Lightning Bolt", false);
         assertEquals(used.size(), 1);
         assertEquals(used.get(0).getName(), "Black Lotus");
+    }
+
+    @Test
+    public void aPaymentThatKillsIsSparedOnRequest() {
+        assertNull(paidWithoutLastResorts(boardAtLife(1, "Underground River"), "Ponder", true));
+        assertNull(paidWithoutLastResorts(boardAtLife(2), "Gut Shot", true));
+        assertNull(paidWithoutLastResorts(boardAtLife(1, "Mana Confluence"), "Lightning Bolt", true));
+        assertNotNull(paidWithoutLastResorts(boardAtLife(2, "Underground River"), "Ponder", true));
+        final Player krrik = boardAtLife(3, "K'rrik, Son of Yawgmoth", "City of Brass");
+        krrik.getGame().getAction().checkStaticAbilities();
+        assertNull(paidWithoutLastResorts(krrik, "Lotus Petal", "B B", true), "2 life for one {B} and the City's 1 for the other");
+        assertNotNull(paidWithoutLastResorts(krrik, "Lotus Petal", "B B", false), "2 life for one {B} and the City's 1 for the other");
+    }
+
+    @Test
+    public void aLotusGoesBeforeAPaymentThatKills() {
+        assertOnlyALotusPays(boardAtLife(1, "Mana Confluence", "Black Lotus"), "Lightning Bolt");
+        assertOnlyALotusPays(boardAtLife(1, "Underground River", "Black Lotus"), "Ponder");
+        assertOnlyALotusPays(boardAtLife(2, "Black Lotus"), "Gut Shot");
+    }
+
+    private void assertOnlyALotusPays(final Player p, final String spell) {
+        final CardCollection used = paidWithoutLastResorts(p, spell, false);
+        assertNotNull(used, spell);
+        assertEquals(used.size(), 1, spell);
+        assertEquals(used.get(0).getName(), "Black Lotus", spell);
+    }
+
+    /** The life a plan to pay this cost at 20 life says it takes. */
+    private int lifeLost(final String cost, final String... permanents) {
+        final Player p = boardAtLife(20, permanents);
+        final SpellAbility sa = addCardToZone("Lotus Petal", p, ZoneType.Hand).getFirstSpellAbility();
+        sa.setActivatingPlayer(p);
+        final ManaCostBeingPaid toPay = new ManaCostBeingPaid(new ManaCost(new ManaCostParser(cost)));
+        assertNotNull(paidWithoutLastResorts(p, sa, toPay, false), cost);
+        return toPay.getLifeLost();
+    }
+
+    @Test
+    public void aPlanSaysTheLifeItTakes() {
+        assertEquals(lifeLost("2", "Ancient Tomb"), 2);
+        assertEquals(lifeLost("R", "City of Brass"), 1);
+        assertEquals(lifeLost("R", "Mana Confluence"), 1);
+        assertEquals(lifeLost("1 B/P", "Mana Confluence"), 3);
+        assertEquals(lifeLost("R", "Mountain"), 0);
     }
 
     @Test
@@ -289,7 +364,9 @@ public class ComputerUtilManaTest extends SimulationTest {
                 "two Cities at 2 life");
         assertNull(paidWithoutLastResorts(boardAtLife(3, "City of Brass"), "Lotus Petal", "1 B/P", true),
                 "2 life for the symbol and the City's 1");
-        assertNull(paidWithoutLastResorts(boardAtLife(3, "Mana Confluence"), "Lotus Petal", "1 B/P", false),
+        assertNull(paidWithoutLastResorts(boardAtLife(2, "Mana Confluence"), "Lotus Petal", "1 B/P", false),
                 "2 life for the symbol and Mana Confluence's 1");
+        assertNull(paidWithoutLastResorts(boardAtLife(3, "Mana Confluence"), "Lotus Petal", "1 B/P", true), "all 3 life");
+        assertNotNull(paidWithoutLastResorts(boardAtLife(3, "Mana Confluence"), "Lotus Petal", "1 B/P", false), "all 3 life");
     }
 }

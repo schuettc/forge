@@ -689,7 +689,7 @@ public class ComputerUtilMana {
         int phyLifeToPay = 2;
         for (int i = 0; i < symbolsForLife; i++) {
             if (!ai.canPayLife(phyLifeToPay, false, sa)
-                    || (ai.getLife() - ai.getLifeOwed() <= phyLifeToPay && !ai.cantLoseForZeroOrLessLife())) {
+                    || (sparesLife(ai) && ai.getLife() - ai.getLifeOwed() <= phyLifeToPay && !ai.cantLoseForZeroOrLessLife())) {
                 settleLife(cost, sa, ai, shardsForLife);
                 return null;
             }
@@ -708,6 +708,9 @@ public class ComputerUtilMana {
         if (manapool.payManaCostFromPool(cost, sa, test, manaSpentToPay)) {
             CostPayment.handleOfferings(sa, test, cost.isPaid());
             settleLife(cost, sa, ai, shardsForLife);
+            if (test && countsDamage) {
+                cost.addLifeLost(phyLifeToPay - 2);
+            }
             // paid all from floating mana
             return paymentList;
         }
@@ -811,9 +814,11 @@ public class ComputerUtilMana {
 
             if (saPayment == null) {
                 final int lifeSpent = countsDamage ? testLifeSpent : 0;
+                final int damageSpared = sparesLastResortMana(ai) ? damageToCome : 0;
                 boolean lifeInsteadOfBlack = toPay.isBlack() && ai.hasKeyword("PayLifeInsteadOf:B");
                 if ((!toPay.isPhyrexian() && !lifeInsteadOfBlack) || !ai.canPayLife(phyLifeToPay + lifeSpent, false, sa)
-                        || (ai.getLife() - ai.getLifeOwed() - lifeSpent <= phyLifeToPay && !ai.cantLoseForZeroOrLessLife())) {
+                        || (sparesLife(ai) && ai.getLife() - ai.getLifeOwed() - lifeSpent - damageSpared <= phyLifeToPay
+                            && !ai.cantLoseForZeroOrLessLife())) {
                     // cannot pay
                     break;
                 }
@@ -964,6 +969,9 @@ public class ComputerUtilMana {
         }
 
         if (test) {
+            if (countsDamage) {
+                cost.addLifeLost(phyLifeToPay - 2 + testLifeSpent + damageToCome);
+            }
             manapool.refundMana(manaSpentToPay);
             resetPayment(paymentList);
         }
@@ -980,11 +988,24 @@ public class ComputerUtilMana {
         return ai.getController() instanceof PlayerControllerAi pc && pc.sparesLastResortMana();
     }
 
+    /**
+     * Whether the checks are a seat's, a person's or Claude's: made under an AI controller with the AI's mana rules off. Not
+     * so under a person's own controller, where an AI weighs up its opponent.
+     */
+    private static boolean checksForASeat(final Player ai) {
+        return ai.getController() instanceof PlayerControllerAi pc && !pc.appliesAiManaRules();
+    }
+
+    /** Whether a payment has to leave the player some life: an AI's always does, a seat's only while it spares last resorts. */
+    private static boolean sparesLife(final Player ai) {
+        return !checksForASeat(ai) || sparesLastResortMana(ai);
+    }
+
     private static boolean isBlackLotusMana(final SpellAbility ma) {
         return "BlackLotus".equals(ma.getParam("AILogic"));
     }
 
-    // without the AI's rules against them, a Black Lotus still goes after every other source, and a land that kills after that
+    // without the AI's rules against them, a Black Lotus still goes after every other source, and a source that kills after that
     private static Collection<SpellAbility> lastResortSourcesLast(final Collection<SpellAbility> candidates, final Player ai, final int lifeLeft) {
         final List<SpellAbility> list = new ArrayList<>(candidates);
         list.sort(Comparator.comparingInt(ma -> killsOnTap(ai, ma, lifeLeft) ? 2 : isBlackLotusMana(ma) ? 1 : 0));
@@ -1021,9 +1042,10 @@ public class ComputerUtilMana {
         return 2 * (toPay.isPhyrexian() ? symbols - 1 : symbols);
     }
 
+    /** Whether a mana ability takes the last of this life, by its damage or by its own life cost. */
     private static boolean killsOnTap(final Player ai, final SpellAbility ma, final int lifeLeft) {
-        final int damage = damageFromTapTriggers(ai, ma.getHostCard()) + damageFromManaAbility(ai, ma);
-        return damage > 0 && lifeLeft <= damage && ai.canLoseLife() && !ai.cantLoseForZeroOrLessLife();
+        final int life = damageFromTapTriggers(ai, ma.getHostCard()) + damageFromManaAbility(ai, ma) + getLifeCost(ma);
+        return life > 0 && lifeLeft <= life && ai.canLoseLife() && !ai.cantLoseForZeroOrLessLife();
     }
 
     private static boolean dealsLethalOnTap(final Player ai, final Card card) {
@@ -1948,7 +1970,7 @@ public class ComputerUtilMana {
                 AbilitySub sub = m.getSubAbility();
                 // We really shouldn't be hardcoding names here. ChkDrawback should just return true for them
                 if (sub != null && !card.getName().equals("Pristine Talisman") && !card.getName().equals("Zhur-Taa Druid")) {
-                    if (!SpellApiToAi.Converter.get(sub).chkDrawbackWithSubs(ai, sub).willingToPlay()) {
+                    if (!checksForASeat(ai) && !SpellApiToAi.Converter.get(sub).chkDrawbackWithSubs(ai, sub).willingToPlay()) {
                         continue;
                     }
                     needsLimitedResources = true; // TODO: check for good drawbacks (gainLife)
@@ -2019,14 +2041,14 @@ public class ComputerUtilMana {
 
                 // don't kill yourself
                 final Cost abCost = m.getPayCosts();
-                if (!ComputerUtilCost.checkLifeCost(ai, abCost, sourceCard, 1, m)) {
+                if (sparesLife(ai) && !ComputerUtilCost.checkLifeCost(ai, abCost, sourceCard, 1, m)) {
                     continue;
                 }
 
                 // don't use abilities with dangerous drawbacks
                 // TODO this has already been checked earlier
                 AbilitySub sub = m.getSubAbility();
-                if (sub != null && !SpellApiToAi.Converter.get(sub).chkDrawbackWithSubs(ai, sub).willingToPlay()) {
+                if (sub != null && !checksForASeat(ai) && !SpellApiToAi.Converter.get(sub).chkDrawbackWithSubs(ai, sub).willingToPlay()) {
                     continue;
                 }
 
@@ -2198,16 +2220,21 @@ public class ComputerUtilMana {
         return paysLife;
     }
 
-    /** Number of life-paid activations that can be counted without spending the player's last life. */
+    /** The life a mana ability's life cost has to leave: at least 1 unless the last point may go. */
+    private static int minimumLifeAfterPaying(final Player player, final SpellAbility sa) {
+        if (!sparesLife(player) || player.cantLoseForZeroOrLessLife()) {
+            return 0;
+        }
+        return sa.hasParam("AILifeThreshold") ? Integer.parseInt(sa.getParam("AILifeThreshold")) : 1;
+    }
+
+    /** Number of life-paid activations that can be counted; the player's last life counts only where {@link #sparesLife} is false. */
     private static int maxLifeManaUses(final Player player, final SpellAbility sa, final int lifeAlreadySpent) {
         final int lifeCost = getLifeCost(sa);
         if (lifeCost <= 0) {
             return 1;
         }
-        int minimumLife = sa.hasParam("AILifeThreshold") ? Integer.parseInt(sa.getParam("AILifeThreshold")) : 1;
-        if (player.cantLoseForZeroOrLessLife()) {
-            minimumLife = 0;
-        }
+        final int minimumLife = minimumLifeAfterPaying(player, sa);
         final int spendable = player.getLife() - lifeAlreadySpent - minimumLife;
         if (spendable < lifeCost) {
             return 0;
@@ -2230,10 +2257,7 @@ public class ComputerUtilMana {
                 return false;
             }
         }
-        int minimumLife = sa.hasParam("AILifeThreshold") ? Integer.parseInt(sa.getParam("AILifeThreshold")) : 1;
-        if (player.cantLoseForZeroOrLessLife()) {
-            minimumLife = 0;
-        }
+        final int minimumLife = minimumLifeAfterPaying(player, sa);
         return player.getLife() - player.getLifeOwed() - lifeAlreadySpent - lifeCost >= minimumLife;
     }
 
