@@ -15,7 +15,10 @@ import forge.gamesimulationtests.util.PlayerControllerForTests;
 import org.testng.annotations.Test;
 
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -338,6 +341,52 @@ public class ComputerUtilManaTest extends SimulationTest {
                 "Lotus Petal", "3 R", false), "Mana Confluence, then Ancient Tomb");
         assertNotNull(paidWithoutLastResorts(boardAtLife(1, "Plains", "Mana Confluence", "Underground River"),
                 "Lotus Petal", "2 U", false), "Mana Confluence for {U}, Underground River for {C}");
+    }
+
+    /** Plans and pays this cost twice, as an automatic payment does, each time off the same untapped board. */
+    private void assertPaysWithWhatItPlanned(final String cost, final int life, final boolean spares, final String... permanents) {
+        final Player p = boardAtLife(life, permanents);
+        final SpellAbility sa = addCardToZone("Lotus Petal", p, ZoneType.Hand).getFirstSpellAbility();
+        sa.setActivatingPlayer(p);
+        final PlayerControllerAi payer = new PlayerControllerAi(p.getGame(), p, p.getLobbyPlayer());
+        payer.setAppliesAiManaRules(false);
+        payer.setSparesLastResortMana(spares);
+        for (int time = 1; time <= 2; time++) {
+            final List<SpellAbility> undoable = ComputerUtilMana.undoableManaAbilities(p);
+            final CardCollection plan = paidWithoutLastResorts(p, sa, new ManaCostBeingPaid(new ManaCost(new ManaCostParser(cost))), spares);
+            assertNotNull(plan, "planned, time " + time);
+            undoable.forEach(ma -> ma.setUndoable(true));
+            p.runWithController(() -> assertTrue(ComputerUtilMana.payManaCost(
+                    new ManaCostBeingPaid(new ManaCost(new ManaCostParser(cost))), sa, p, false)), payer);
+            final Set<Card> tapped = new HashSet<>();
+            p.getLandsInPlay().stream().filter(Card::isTapped).forEach(tapped::add);
+            assertEquals(tapped, new HashSet<>(plan), "paid with what was planned, time " + time);
+            p.getLandsInPlay().forEach(c -> c.setTapped(false));
+            p.getGame().getTriggerHandler().clearWaitingTriggers();
+            p.getGame().getStack().clear();
+            p.setLife(life, null);
+        }
+    }
+
+    @Test
+    public void aPaymentUsesTheSourcesItPlanned() {
+        assertPaysWithWhatItPlanned("2 B B", 20, true, "Ancient Tomb", "City of Brass", "Ancient Tomb", "City of Brass", "Swamp");
+        // Horizon Canopy's life can't be paid any more once Mana Confluence's is
+        assertPaysWithWhatItPlanned("3 R", 1, false, "Mana Confluence", "Horizon Canopy", "Ancient Tomb", "City of Brass", "Swamp");
+    }
+
+    @Test
+    public void lifeTakingManaIsWithheldOnRequest() {
+        final Player p = boardAtLife(4, "Ancient Tomb", "Ancient Tomb", "Talisman of Dominance", "Island");
+        final List<Set<SpellAbility>> toTry = ComputerUtilMana.lifeTakingManaToWithhold(p);
+        // each of the two kinds, then the Talisman's coloured mana with a Tomb, and the two Tombs
+        assertEquals(toTry.stream().map(Set::size).toList(), List.of(1, 1, 2, 2));
+        final PlayerControllerAi payer = new PlayerControllerAi(p.getGame(), p, p.getLobbyPlayer());
+        payer.setAppliesAiManaRules(false);
+        payer.setWithheldMana(toTry.get(3));
+        p.runWithController(() -> assertFalse(canPay(p, "Counsel of the Soratami"), "{2}{U} without either Tomb"), payer);
+        payer.setWithheldMana(toTry.get(2));
+        p.runWithController(() -> assertTrue(canPay(p, "Counsel of the Soratami"), "off the other Tomb"), payer);
     }
 
     @Test

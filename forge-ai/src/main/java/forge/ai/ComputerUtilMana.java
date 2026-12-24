@@ -685,6 +685,7 @@ public class ComputerUtilMana {
         // a person's payment also counts the damage its sources deal, and takes its life only once the rest is paid; an
         // AI's keeps to its own checks
         final boolean countsDamage = !appliesAiManaRules(ai) || sparesLastResortMana(ai);
+        final int damageOnTheWay = paysForASeat(ai) ? damageFromTapTriggersOnTheWay(ai) : 0;
         final List<ManaCostShard> shardsForLife = new ArrayList<>();
         int phyLifeToPay = 2;
         for (int i = 0; i < symbolsForLife; i++) {
@@ -709,7 +710,7 @@ public class ComputerUtilMana {
             CostPayment.handleOfferings(sa, test, cost.isPaid());
             settleLife(cost, sa, ai, shardsForLife);
             if (test && countsDamage) {
-                cost.addLifeLost(phyLifeToPay - 2);
+                cost.addLifeLost(phyLifeToPay - 2 + damageOnTheWay);
             }
             // paid all from floating mana
             return paymentList;
@@ -721,7 +722,7 @@ public class ComputerUtilMana {
 
         int testEnergyPool = ai.getCounters(CounterEnumType.ENERGY);
         int testLifeSpent = 0;
-        int damageToCome = 0;
+        int damageToCome = damageOnTheWay;
         ManaCostShard toPay = null;
         List<SpellAbility> saExcludeList = new ArrayList<>();
 
@@ -777,6 +778,11 @@ public class ComputerUtilMana {
             }
 
             saList.removeAll(saExcludeList);
+            if (paysForASeat(ai)) {
+                // before they are ordered, so that the plan and the payment order the same sources
+                final int lifeSpent = testLifeSpent + phyLifeToPay - 2;
+                saList.removeIf(ma -> !canPayTestLifeCost(ai, ma, lifeSpent));
+            }
 
             if (!hasConverge && !sa.hasParam("AIManaPref") && !sa.getHostCard().hasSVar("AIManaPref")) {
                 saList = sparingSourcesFirst(saList, sourcesForShards, sa, ai);
@@ -996,6 +1002,11 @@ public class ComputerUtilMana {
         return ai.getController() instanceof PlayerControllerAi pc && !pc.appliesAiManaRules();
     }
 
+    /** Whether the payment is a seat's: one of its checks, or its automatic payment in any of its steps. */
+    private static boolean paysForASeat(final Player ai) {
+        return checksForASeat(ai) || sparesLastResortMana(ai);
+    }
+
     /** Whether a payment has to leave the player some life: an AI's always does, a seat's only while it spares last resorts. */
     private static boolean sparesLife(final Player ai) {
         return !checksForASeat(ai) || sparesLastResortMana(ai);
@@ -1070,6 +1081,23 @@ public class ComputerUtilMana {
         for (Trigger t : card.getTriggers()) {
             if (t.getMode() == TriggerType.Taps || t.getMode() == TriggerType.TapsForMana) {
                 damage += damageToSelf(ai, card, t.getOverridingAbility());
+            }
+        }
+        return damage;
+    }
+
+    /** The same damage from sources already tapped: their triggers are on the stack, or wait there for a payment to end. */
+    private static int damageFromTapTriggersOnTheWay(final Player ai) {
+        int damage = 0;
+        for (SpellAbility sa : ai.getGame().getStack().getTriggersOnStack()) {
+            final Trigger t = sa.getTrigger();
+            if (ai.equals(sa.getActivatingPlayer()) && (t.getMode() == TriggerType.Taps || t.getMode() == TriggerType.TapsForMana)) {
+                damage += damageToSelf(ai, t.getHostCard(), t.getOverridingAbility());
+            }
+        }
+        for (Card c : ai.getGame().getTriggerHandler().getTappedCardsWaiting()) {
+            if (ai.equals(c.getController())) {
+                damage += damageFromTapTriggers(ai, c);
             }
         }
         return damage;
@@ -2024,6 +2052,52 @@ public class ComputerUtilMana {
         return sortedManaSources;
     }
 
+    /**
+     * The mana abilities a player's automatic payment may withhold ({@link PlayerControllerAi#getWithheldMana}) to find a
+     * payment they survive when its greedy order misses one, in the order to try: each one that takes life, then each pair
+     * of them. The same ability on a card of the same name counts once.
+     */
+    public static List<Set<SpellAbility>> lifeTakingManaToWithhold(final Player player) {
+        final ListMultimap<String, SpellAbility> kinds = MultimapBuilder.linkedHashKeys().arrayListValues().build();
+        for (final Card c : getAvailableManaSources(player, true)) {
+            for (final SpellAbility ma : getAIPlayableMana(c)) {
+                if (damageFromTapTriggers(player, c) + damageFromManaAbility(player, ma) + getLifeCost(ma) > 0) {
+                    kinds.put(c.getName() + "|" + ma, ma);
+                }
+            }
+        }
+        final List<Set<SpellAbility>> res = new ArrayList<>();
+        final List<String> names = new ArrayList<>(kinds.keySet());
+        names.forEach(n -> res.add(Set.of(kinds.get(n).get(0))));
+        for (int i = 0; i < names.size(); i++) {
+            final List<SpellAbility> same = kinds.get(names.get(i));
+            if (same.size() > 1) {
+                res.add(Set.of(same.get(0), same.get(1)));
+            }
+            for (int j = i + 1; j < names.size(); j++) {
+                res.add(Set.of(same.get(0), kinds.get(names.get(j)).get(0)));
+            }
+        }
+        return res;
+    }
+
+    /**
+     * The player's mana abilities that can be undone now. Predicting an ability's mana marks some as not undoable
+     * (GameActionUtil.generatedMana), which puts them later in the order sources are used in: an automatic payment marks
+     * these undoable again first, so it uses the sources its plan did.
+     */
+    public static List<SpellAbility> undoableManaAbilities(final Player player) {
+        final List<SpellAbility> res = new ArrayList<>();
+        for (final Card c : CardCollection.combine(player.getCardsIn(ZoneType.Battlefield), player.getCardsIn(ZoneType.Command))) {
+            for (final SpellAbility ma : c.getManaAbilities()) {
+                if (ma.isUndoable()) {
+                    res.add(ma);
+                }
+            }
+        }
+        return res;
+    }
+
     private static ListMultimap<Integer, SpellAbility> groupSourcesByManaColor(final Player ai, boolean checkPlayable) {
         final ListMultimap<Integer, SpellAbility> manaMap = ArrayListMultimap.create();
         final Game game = ai.getGame();
@@ -2038,6 +2112,9 @@ public class ComputerUtilMana {
                 }
                 m.setActivatingPlayer(ai);
                 if (checkPlayable && !m.canPlay()) {
+                    continue;
+                }
+                if (ai.getController() instanceof PlayerControllerAi pc && pc.getWithheldMana().contains(m)) {
                     continue;
                 }
 

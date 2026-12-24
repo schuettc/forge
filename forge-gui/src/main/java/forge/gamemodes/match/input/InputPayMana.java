@@ -54,6 +54,10 @@ public abstract class InputPayMana extends InputSyncronizedBase {
     /** Whether {@link #autoPayManaSources} keep to the AI's own mana rules and spare the last-resort sources. */
     private boolean autoPayAiRules = true;
     private boolean autoPaySparesLastResort = true;
+    /** The mana abilities {@link #autoPayManaSources} go without, to leave the player alive. */
+    private Set<SpellAbility> autoPayWithheld = Set.of();
+    /** The mana abilities that could be undone before {@link #autoPayManaSources} were planned. */
+    private List<SpellAbility> autoPayUndoable = List.of();
 
     private boolean locked = false;
 
@@ -391,10 +395,11 @@ public abstract class InputPayMana extends InputSyncronizedBase {
         return true;
     }
 
-    private void runAsAi(Runnable proc, boolean aiRules, boolean sparesLastResort) {
+    private void runAsAi(Runnable proc, boolean aiRules, boolean sparesLastResort, Set<SpellAbility> withheld) {
         PlayerControllerAi payer = new PlayerControllerAi(game, player, player.getOriginalLobbyPlayer());
         payer.setAppliesAiManaRules(aiRules);
         payer.setSparesLastResortMana(sparesLastResort);
+        payer.setWithheldMana(withheld);
         player.runWithController(proc, payer);
     }
 
@@ -407,7 +412,8 @@ public abstract class InputPayMana extends InputSyncronizedBase {
             //must run in game thread as certain payment actions can only be automated there
             game.getAction().invoke(() -> {
                 ensureAutoPayManaSources();
-                runAsAi(proc, autoPayAiRules, autoPaySparesLastResort);
+                autoPayUndoable.forEach(ma -> ma.setUndoable(true)); // the order the plan took its sources in
+                runAsAi(proc, autoPayAiRules, autoPaySparesLastResort, autoPayWithheld);
                 onStateChanged();
             });
         }
@@ -467,13 +473,34 @@ public abstract class InputPayMana extends InputSyncronizedBase {
         }
         // as the AI would pay; then without its opinions; and only when nothing else pays, with a Black Lotus or the last
         // of the player's life
-        if (!planAutoPay(true, true) && !planAutoPay(false, true)) {
-            planAutoPay(false, false);
+        if (!planAutoPay(true, true, Set.of()) && !planAutoPay(false, true, Set.of())
+                && planAutoPay(false, false, Set.of()) && autoPayLifeLeft <= 0) {
+            planAutoPayToLive();
         }
         autoPayManaSourcesKnown = true;
     }
 
-    private boolean planAutoPay(boolean aiRules, boolean sparesLastResort) {
+    /**
+     * The plan would kill the player, but the sources are taken greedily: looks for one that doesn't by going without one of
+     * the mana abilities that take life, then without two, and keeps the plan as it is when there is none.
+     */
+    private void planAutoPayToLive() {
+        final List<SpellAbility> undoable = autoPayUndoable;
+        final List<Set<SpellAbility>> toWithhold = ComputerUtilMana.lifeTakingManaToWithhold(player);
+        // sparing the last resorts first; that also spares the life for every Phyrexian symbol the lands may yet pay
+        for (boolean sparesLastResort : new boolean[] { true, false }) {
+            for (Set<SpellAbility> withheld : toWithhold) {
+                if (planAutoPay(false, sparesLastResort, withheld) && autoPayLifeLeft > 0) {
+                    return;
+                }
+            }
+        }
+        undoable.forEach(ma -> ma.setUndoable(true));
+        planAutoPay(false, false, Set.of());
+    }
+
+    private boolean planAutoPay(boolean aiRules, boolean sparesLastResort, Set<SpellAbility> withheld) {
+        autoPayUndoable = ComputerUtilMana.undoableManaAbilities(player);
         final ManaCostBeingPaid costCopy = new ManaCostBeingPaid(manaCost);
         Evaluator<CardCollection> proc = new Evaluator<>() {
             @Override
@@ -481,9 +508,10 @@ public abstract class InputPayMana extends InputSyncronizedBase {
                 return ComputerUtilMana.getManaSourcesToPayCost(costCopy, saPaidFor, player, effect);
             }
         };
-        runAsAi(proc, aiRules, sparesLastResort);
+        runAsAi(proc, aiRules, sparesLastResort, withheld);
         autoPayAiRules = aiRules;
         autoPaySparesLastResort = sparesLastResort;
+        autoPayWithheld = withheld;
         autoPayManaSources = proc.getResult();
         autoPayLife = costCopy.getLifePaid();
         autoPayLifeLeft = player.getLife() - player.getLifeOwed() - costCopy.getLifeLost();

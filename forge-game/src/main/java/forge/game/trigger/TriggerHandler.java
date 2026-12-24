@@ -364,6 +364,17 @@ public class TriggerHandler {
         return checkStatics;
     }
 
+    /** The cards tapped while the stack is frozen (to pay for a spell, say), whose triggers for it wait to be put on the stack. */
+    public final List<Card> getTappedCardsWaiting() {
+        final List<Card> res = new ArrayList<>();
+        for (final TriggerWaiting wt : waitingTriggers) {
+            if (wt.getMode() == TriggerType.Taps) {
+                res.add((Card) wt.getParams().get(AbilityKey.Card));
+            }
+        }
+        return res;
+    }
+
     public void clearWaitingTriggers() {
         waitingTriggers.clear();
     }

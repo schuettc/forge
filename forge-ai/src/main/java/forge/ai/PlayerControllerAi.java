@@ -117,6 +117,20 @@ public class PlayerControllerAi extends PlayerController {
         sparesLastResortMana = spares;
     }
 
+    private Set<SpellAbility> withheldMana = Set.of();
+
+    /**
+     * Mana abilities the mana checks under this controller don't use. None by default; a person's automatic payment
+     * withholds some that take life when only that leads it to a payment the player survives.
+     */
+    public Set<SpellAbility> getWithheldMana() {
+        return withheldMana;
+    }
+
+    public void setWithheldMana(Set<SpellAbility> withheld) {
+        withheldMana = withheld;
+    }
+
     public void setupAutoProfile(Deck deck) {
         pilotsNonAggroDeck = deck.getName().contains("Control") || deck.getAverageCMC() > 3;
     }
