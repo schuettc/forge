@@ -1239,7 +1239,7 @@ public class ComputerUtilMana {
                     saExcludeList.add(saPayment);
                     continue;
                 }
-                if (test && !hasFreeSourceForActivationCost(saPayment, sourcesForShards)) {
+                if (test && !hasFreeSourceForActivationCost(saPayment, sourcesForShards, ai, manaSpentToPay)) {
                     saExcludeList.add(saPayment);
                     continue;
                 }
@@ -3232,14 +3232,18 @@ public class ComputerUtilMana {
         return mostManaGenerated(ma) >= manaCost.getCMC();
     }
 
-    // a test payment only charges a filter's cost to the rest, so check that another free source can pay it
-    private static boolean hasFreeSourceForActivationCost(final SpellAbility filter, final Multimap<ManaCostShard, SpellAbility> sourcesForShards) {
-        final ManaCost toActivate = getManaCostToActivate(filter);
-        final List<ManaCostShard> shards = Lists.newArrayList(toActivate);
-        if (toActivate.getGenericCost() > 0) {
-            shards.add(ManaCostShard.GENERIC);
+    // a test payment only charges a filter's cost to the rest, so check that floating mana (spent on the rest so far or
+    // not: the filter's mana can take its place) or another free source can pay it
+    private static boolean hasFreeSourceForActivationCost(final SpellAbility filter, final Multimap<ManaCostShard, SpellAbility> sourcesForShards,
+            final Player ai, final List<Mana> manaSpentToPay) {
+        final ManaCostBeingPaid toActivate = new ManaCostBeingPaid(getManaCostToActivate(filter));
+        final List<String> floating = new ArrayList<>(List.of(StringUtils.split(floatingMana(ai.getManaPool(), filter), ' ')));
+        manaSpentToPay.stream().filter(m -> m.meetsManaRestrictions(filter)).forEach(m -> floating.add(MagicColor.toShortString(m.getColor())));
+        payMultipleMana(toActivate, StringUtils.join(floating, ' '), ai);
+        if (toActivate.isPaid()) {
+            return true;
         }
-        return shards.stream().allMatch(shard -> sourcesForShards.get(shard).stream()
+        return Lists.newArrayList(toActivate.getDistinctShards()).stream().allMatch(shard -> sourcesForShards.get(shard).stream()
                 .anyMatch(m -> getManaToActivate(m) == 0 && !m.getHostCard().equals(filter.getHostCard())));
     }
 
