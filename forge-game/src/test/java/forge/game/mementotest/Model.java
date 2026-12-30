@@ -3,6 +3,7 @@ package forge.game.mementotest;
 import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.HashBasedTable;
 import com.google.common.collect.Multimap;
+import com.google.common.collect.MultimapBuilder;
 import com.google.common.collect.Table;
 
 import java.util.ArrayList;
@@ -58,6 +59,7 @@ public final class Model {
         public final Map<String, Item> byName = new HashMap<>();
         public final Set<Item> marked = new HashSet<>();
         public final Multimap<String, Item> multi = ArrayListMultimap.create();
+        public final Multimap<String, Item> scheduled = MultimapBuilder.hashKeys().arrayListValues().build();
         public final Table<String, String, Item> grid = HashBasedTable.create();
         public final Map<KeyedItem, String> keyed = new HashMap<>();
         public final ExplodingList fragile = new ExplodingList();
