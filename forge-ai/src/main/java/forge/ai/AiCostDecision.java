@@ -29,6 +29,8 @@ import static forge.ai.ComputerUtilCard.getWorstCreatureAI;
 public class AiCostDecision extends CostDecisionMakerBase {
     private final CardCollection discarded;
     private final CardCollection tapped;
+    /** What the sacrifice parts decided so far have chosen: a permanent can be sacrificed for one of them only. */
+    private final CardCollection sacrificed = new CardCollection();
 
     public AiCostDecision(Player ai0, SpellAbility sa, final boolean effect) {
         this(ai0, sa, effect, false);
@@ -47,7 +49,6 @@ public class AiCostDecision extends CostDecisionMakerBase {
     @Override
     public PaymentDecision visit(CostAddMana cost) {
         int c = cost.getAbilityAmount(ability);
-
         return PaymentDecision.number(c);
     }
 
@@ -115,8 +116,8 @@ public class AiCostDecision extends CostDecisionMakerBase {
             return PaymentDecision.card(fitting);
         }
         if (type.equals("Hand")) {
-            if (hand.size() > 1 && ability.getActivatingPlayer() != null) {
-                hand = ability.getActivatingPlayer().getController().orderMoveToZoneList(hand, ZoneType.Graveyard, ability);
+            if (hand.size() > 1) {
+                hand = player.getController().orderMoveToZoneList(hand, ZoneType.Graveyard, ability);
             }
             return PaymentDecision.card(hand);
         }
@@ -128,8 +129,8 @@ public class AiCostDecision extends CostDecisionMakerBase {
 
         if (type.equals("Random")) {
             CardCollectionView randomSubset = CardLists.getRandomSubList(new CardCollection(hand), c);
-            if (randomSubset.size() > 1 && ability.getActivatingPlayer() != null) {
-                randomSubset = ability.getActivatingPlayer().getController().orderMoveToZoneList(randomSubset, ZoneType.Graveyard, ability);
+            if (randomSubset.size() > 1) {
+                randomSubset = player.getController().orderMoveToZoneList(randomSubset, ZoneType.Graveyard, ability);
             }
             return PaymentDecision.card(randomSubset);
         }
@@ -169,12 +170,11 @@ public class AiCostDecision extends CostDecisionMakerBase {
 
     @Override
     public PaymentDecision visit(CostDraw cost) {
-        if (!cost.canPay(ability, player, isEffect())) {
+        List<Player> res = cost.getPotentialPlayers(player, ability);
+        if (res.isEmpty()) {
             return null;
         }
         int c = cost.getAbilityAmount(ability);
-
-        List<Player> res = cost.getPotentialPlayers(player, ability);
 
         PaymentDecision decision = PaymentDecision.players(res);
         decision.c = c;
@@ -183,9 +183,6 @@ public class AiCostDecision extends CostDecisionMakerBase {
 
     @Override
     public PaymentDecision visit(CostPromiseGift cost) {
-        if (!cost.canPay(ability, player, isEffect())) {
-            return null;
-        }
         List<Player> res = cost.getPotentialPlayers(player, ability);
         // I should only choose one of these right?
         // TODO Choose the "worst" player.
@@ -327,6 +324,11 @@ public class AiCostDecision extends CostDecisionMakerBase {
     public PaymentDecision visit(CostRollDice cost) {
         int c = cost.getAbilityAmount(ability);
         return PaymentDecision.number(c);
+    }
+
+    @Override
+    public PaymentDecision visit(CostRemoveStoredRoll cost) {
+        return null;
     }
 
     @Override
@@ -501,9 +503,11 @@ public class AiCostDecision extends CostDecisionMakerBase {
     @Override
     public PaymentDecision visit(CostSacrifice cost) {
         if (cost.payCostFromSource()) {
+            sacrificed.add(source);
             return PaymentDecision.card(source);
         }
         if (cost.getType().equals("OriginalHost")) {
+            sacrificed.add(ability.getOriginalHost());
             return PaymentDecision.card(ability.getOriginalHost());
         }
         if (cost.getAmount().equals("All")) {
@@ -513,9 +517,20 @@ public class AiCostDecision extends CostDecisionMakerBase {
 
         int c = cost.getAbilityAmount(ability);
 
+        // All the parts are decided before any is paid: without the exclusion, one creature that fits several parts
+        // (a blue, black and red one for Demon's Herald) is chosen for each, and paying the first leaves the others
+        // "paid" with a permanent that is already gone.
         final AiController aic = ((PlayerControllerAi)player.getController()).getAi();
-        CardCollectionView list = aic.chooseSacrificeType(cost.getType(), ability, isEffect(), c, null);
-        return list == null ? null : PaymentDecision.card(list);
+        final CardCollection exclude = new CardCollection(sacrificed);
+        if (ability.getParamOrDefault("AILogic", "").startsWith("AristocratCounters")) {
+            exclude.add(source);
+        }
+        CardCollectionView list = aic.chooseSacrificeType(cost.getType(), ability, isEffect(), c, exclude);
+        if (list == null) {
+            return null;
+        }
+        sacrificed.addAll(list);
+        return PaymentDecision.card(list);
     }
 
     @Override
@@ -608,7 +623,10 @@ public class AiCostDecision extends CostDecisionMakerBase {
 
         CardCollectionView typeList;
         if (cost.payCostFromSource()) {
-            typeList = new CardCollection(ability.getHostCard());
+            if (!source.isInPlay()) {
+                return null;
+            }
+            typeList = new CardCollection(source);
         } else {
             typeList = CardLists.getValidCards(player.getCardsIn(ZoneType.Battlefield), cost.getType().split(";"), player, source, ability);
         }
@@ -826,6 +844,9 @@ public class AiCostDecision extends CostDecisionMakerBase {
         }
 
         if (!cost.payCostFromSource()) {
+            if (!source.isInPlay()) {
+                return null;
+            }
             CardCollectionView typeList;
             if (type.equals("OriginalHost")) {
                 typeList = new CardCollection(ability.getOriginalHost());

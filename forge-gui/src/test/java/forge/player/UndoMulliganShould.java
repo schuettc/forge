@@ -73,7 +73,7 @@ public class UndoMulliganShould {
             dir.deleteOnExit();
             final String path = dir.getAbsolutePath();
             new StaticData(new CardStorageReader(path, null, false), null, path, path, path,
-                    "LATEST_ART_ALL_EDITIONS", false, false);
+                    "LATEST_ART_ALL_EDITIONS", false);
         }
     }
 

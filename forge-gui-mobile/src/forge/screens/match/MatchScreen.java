@@ -50,6 +50,7 @@ import forge.game.phase.PhaseType;
 import forge.game.player.PlayerView;
 import forge.game.zone.ZoneType;
 import forge.gamemodes.match.YieldController;
+import forge.gamemodes.match.YieldUpdate;
 import forge.gui.GuiBase;
 import forge.interfaces.IGameController;
 import forge.localinstance.properties.ForgePreferences;
@@ -442,7 +443,10 @@ public class MatchScreen extends FScreen {
             unifiedPhase.setVisible(unified);
             if (unified) {
                 unifiedPhase.setBounds(width - buttonWidth, 0, buttonWidth, barHeight);
-                unifiedPhase.getMenu().layoutFor(width, barHeight, height - VPrompt.HEIGHT - barHeight);
+                //Shift only the open dropdown left of the right-side player controls. The label and menu bar stay put.
+                final float menuInset = topPlayerPanel != null && topPlayerPanel.isCompactRight()
+                        ? topPlayerPanel.getColumnWidth() + Utils.scale(4) : 0f;
+                unifiedPhase.getMenu().layoutFor(width, barHeight, height - VPrompt.HEIGHT - barHeight, menuInset);
             } else {
                 unifiedPhase.getMenu().close();
             }
@@ -1145,7 +1149,13 @@ public class MatchScreen extends FScreen {
                 break;
             case Keys.P: //auto-pass toggle on Ctrl+P on Android, P when running on desktop
                 if (KeyInputAdapter.isCtrlKeyDown() || GuiBase.getInterface().isRunningOnDesktop()) {
-                    YieldController.toggleAutoPassOrStopAll(getGameController());
+                    YieldController.toggleAutoPassOrStopAll(getGameController(), MatchController.instance.getCurrentPlayer(), MatchController.instance);
+                    return true;
+                }
+                break;
+            case Keys.I: //toggle auto-pass ignore for the hovered card, Ctrl+I on Android, I when running on desktop
+                if (KeyInputAdapter.isCtrlKeyDown() || GuiBase.getInterface().isRunningOnDesktop()) {
+                    toggleIgnoreForAutoPass();
                     return true;
                 }
                 break;
@@ -1205,6 +1215,20 @@ public class MatchScreen extends FScreen {
                 break;
         }
         return super.keyDown(keyCode);
+    }
+
+    private void toggleIgnoreForAutoPass() {
+        final IGameController controller = getGameController();
+        if (potentialListener == null || controller == null) { return; }
+        for (FDisplayObject object : potentialListener) {
+            if (object instanceof FCardPanel cardPanel && object.isHovered()) {
+                final CardView card = cardPanel.getCard();
+                if (card == null || !YieldController.coversForAutoPass(MatchController.instance.getCurrentPlayer(), card)) { return; }
+                final boolean ignored = controller.getYieldController().isIgnoredForAutoPass(card.getId());
+                controller.sendYieldUpdate(new YieldUpdate.IgnoreForAutoPass(card.getId(), !ignored));
+                return;
+            }
+        }
     }
 
     @Override

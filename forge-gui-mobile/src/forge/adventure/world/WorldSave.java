@@ -3,12 +3,14 @@ package forge.adventure.world;
 import com.badlogic.gdx.utils.TimeUtils;
 import forge.Forge;
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.files.FileHandle;
 import forge.adventure.data.DifficultyData;
 import forge.adventure.player.AdventurePlayer;
 import forge.adventure.pointofintrest.PointOfInterest;
 import forge.adventure.pointofintrest.PointOfInterestChanges;
 import forge.adventure.scene.MapViewScene;
 import forge.adventure.scene.SaveLoadScene;
+import forge.adventure.scene.StartScene;
 import forge.adventure.stage.PointOfInterestMapSprite;
 import forge.adventure.stage.WorldStage;
 import forge.adventure.util.*;
@@ -18,14 +20,21 @@ import forge.deck.Deck;
 import forge.gui.GuiBase;
 import forge.localinstance.properties.ForgeConstants;
 import forge.player.GamePlayerUtil;
+import forge.util.FileUtil;
+import forge.util.ZipUtil;
 
 import java.io.*;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.stream.Stream;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.InflaterInputStream;
 
@@ -37,6 +46,7 @@ public class WorldSave {
     static final public int AUTO_SAVE_SLOT = -1;
     static final public int QUICK_SAVE_SLOT = -2;
     static final public int INVALID_SAVE_SLOT = -3;
+    private static final int VERSION_BACKUPS_KEPT = 2;
     static final WorldSave currentSave = new WorldSave();
     public WorldSaveHeader header = new WorldSaveHeader();
     private final AdventurePlayer player = new AdventurePlayer();
@@ -78,6 +88,17 @@ public class WorldSave {
         }
 
         return changes;
+    }
+
+    // Read-only lookup: a POI with no saved changes gets an empty object that is not stored
+    public PointOfInterestChanges peekPointOfInterestChanges(String id) {
+        PointOfInterestChanges changes = pointOfInterestChanges.get(id);
+        return changes != null ? changes : new PointOfInterestChanges();
+    }
+
+    public boolean isPointOfInterestCleared(String id) {
+        PointOfInterestChanges changes = pointOfInterestChanges.get(id);
+        return changes != null && changes.isCleared();
     }
 
     static public boolean load(int currentSlot) {
@@ -149,6 +170,57 @@ public class WorldSave {
         return ForgeConstants.USER_ADVENTURE_DIR + Config.instance().getPlane() + File.separator + filename(slot);
     }
 
+    /**
+     * Zips the adventure folder the first time a new build opens adventure mode. A build that cannot read part of
+     * a save loads what it can, and the next save writes that loss over the original.
+     */
+    public static void backupOnVersionChange() {
+        FileHandle buildTxt = GuiBase.isAndroid() ? Gdx.files.internal("build.txt") : Gdx.files.classpath("build.txt");
+        String build = Forge.getDeviceAdapter().getVersionString() + (buildTxt.exists() ? " " + buildTxt.readString().trim() : "");
+        File backupDir = new File(ForgeConstants.USER_ADVENTURE_BACKUP_DIR);
+        File marker = new File(backupDir, "build.txt");
+        if (build.equals(FileUtil.readFileToString(marker)))
+            return;
+        // Queued ahead of any async autosave, which runs on the same single thread
+        SAVE_EXECUTOR.execute(() -> {
+            File backup = new File(backupDir, ZipUtil.newAdvBackupName());
+            boolean backedUp = false;
+            try {
+                if (!backupDir.isDirectory() && !backupDir.mkdirs())
+                    throw new IOException("Could not create backup directory: " + backupDir);
+                if (!hasSaveFiles()) {
+                    FileUtil.writeFile(marker, build);
+                    return;
+                }
+                ZipUtil.zip(new File(ForgeConstants.USER_ADVENTURE_DIR), backupDir, backup.getName());
+                if (!ZipUtil.isValidZip(backup))
+                    throw new IOException("Backup verification failed: " + backup);
+                String prefix = ZipUtil.backupAdvFile.replace(".adv", "_");
+                File[] backups = backupDir.listFiles((dir, name) -> name.startsWith(prefix) && name.endsWith(".adv"));
+                // Names carry the timestamp, so reverse name order is newest first
+                Arrays.sort(backups, Comparator.reverseOrder());
+                for (int i = VERSION_BACKUPS_KEPT; i < backups.length; i++)
+                    backups[i].delete();
+                FileUtil.writeFile(marker, build);
+                backedUp = true;
+            } catch (Exception e) {
+                backup.delete();
+                e.printStackTrace();
+            }
+            boolean result = backedUp;
+            Gdx.app.postRunnable(() -> StartScene.instance().showVersionBackupResult(result));
+        });
+    }
+
+    private static boolean hasSaveFiles() throws IOException {
+        Path dir = Paths.get(ForgeConstants.USER_ADVENTURE_DIR);
+        if (!Files.isDirectory(dir))
+            return false;
+        try (Stream<Path> paths = Files.walk(dir)) {
+            return paths.anyMatch(p -> p.toString().endsWith(".sav"));
+        }
+    }
+
     public static WorldSave getCurrentSave() {
         return currentSave;
     }
@@ -169,7 +241,18 @@ public class WorldSave {
         return currentSave;
     }
 
+    private void createAutoSavePreview() {
+        try {
+            header.createMapPreview(world,
+                    WorldStage.getInstance().getPlayerSprite().getX() / world.getWidthInPixels(),
+                    WorldStage.getInstance().getPlayerSprite().getY() / world.getHeightInPixels());
+        } catch (Exception e) {
+            e.printStackTrace(); // a preview problem must not stop the save
+        }
+    }
+
     public boolean autoSave() {
+        createAutoSavePreview();
         return save("auto save" + SaveLoadScene.instance().getSaveFileSuffix(), AUTO_SAVE_SLOT);
     }
 
@@ -271,21 +354,19 @@ public class WorldSave {
         final SaveFileData playerData;
         final SaveFileData worldStageData;
         final SaveFileData poiData;
-        final World.AsyncSaveSnapshot worldSnapshot;
+        final SaveFileData worldData;
 
-        World.AsyncSaveSnapshot capturedWorld = null;
         try {
-            // Capture all live game state on the calling thread. The world snapshot
-            // copies the biome Pixmap and serializes the maps, but defers PNG encoding.
+            // Capture all live game state on the calling thread.
             header.name = text;
+            createAutoSavePreview();
             playerData = currentSave.player.save();
-            capturedWorld = currentSave.world.snapshotForAsyncSave();
+            worldData = currentSave.world.save();
             worldStageData = WorldStage.getInstance().save();
             poiData = currentSave.pointOfInterestChanges.save();
 
-            String message = getExceptionMessage(playerData, worldStageData, poiData);
+            String message = getExceptionMessage(playerData, worldData, worldStageData, poiData);
             if (!message.isEmpty()) {
-                capturedWorld.dispose();
                 finish(message);
                 return false;
             }
@@ -294,11 +375,7 @@ public class WorldSave {
             // the live header or its native Pixmap.
             header.saveDate = new Date();
             saveHeader = header.snapshotForAsyncSave();
-            worldSnapshot = capturedWorld;
         } catch (Exception e) {
-            if (capturedWorld != null) {
-                capturedWorld.dispose();
-            }
             e.printStackTrace();
             finish("Please check forge.log for errors.");
             return false;
@@ -309,14 +386,6 @@ public class WorldSave {
             SAVE_EXECUTOR.execute(() -> {
                 String error = null;
                 try {
-                    // PNG encoding is the expensive part; do it off the UI/game thread.
-                    SaveFileData worldData = worldSnapshot.encode();
-                    String message = getExceptionMessage(
-                            playerData, worldData, worldStageData, poiData);
-                    if (!message.isEmpty()) {
-                        throw new IOException(message);
-                    }
-
                     SaveFileData mainData = new SaveFileData();
                     mainData.store("player", playerData);
                     mainData.store("world", worldData);
@@ -331,10 +400,6 @@ public class WorldSave {
                 } catch (Exception e) {
                     e.printStackTrace();
                     error = "Please check forge.log for errors.";
-                } finally {
-                    // encode() normally consumes the Pixmap; dispose() is also safe
-                    // if encoding failed before consuming it.
-                    worldSnapshot.dispose();
                 }
 
                 final String result = error;
@@ -349,7 +414,6 @@ public class WorldSave {
             });
         } catch (RuntimeException e) {
             // For example, the executor may reject the task during shutdown.
-            worldSnapshot.dispose();
             e.printStackTrace();
             finish("Please check forge.log for errors.");
             return false;
