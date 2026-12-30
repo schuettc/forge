@@ -142,13 +142,27 @@ public class PlayerView extends GameEntityView {
 
         sb.append(Localizer.getInstance().getMessage("lblCommanderCastCard", getCommanderCast(v)));
         sb.append("\n");
+        if (v.isLockedInCommandZone()) {
+            sb.append(Localizer.getInstance().getMessage("lblDuelCommanderLockedInCommandZone"));
+            sb.append("\n");
+        }
 
+        final String name = CardTranslation.getTranslatedName(v.getName());
+        final Set<PlayerView> listed = new HashSet<>();
         for (final PlayerView p : Iterables.concat(Collections.singleton(this), getOpponents())) {
             final int damage = p.getCommanderDamage(v);
-            if (damage > 0) {
-                sb.append(Localizer.getInstance().getMessage("lblCommanderDealNDamageToPlayer", p, CardTranslation.getTranslatedName(v.getName()), damage));
-                sb.append("\n");
+            if (damage <= 0 || listed.contains(p)) {
+                continue;
             }
+            final TrackableCollection<PlayerView> team = p.get(TrackableProperty.SharedTeam);
+            // in Two-Headed Giant both teammates hold the team's total, so it is listed once
+            if (team != null && team.size() == 2) {
+                listed.addAll(team);
+                sb.append(Localizer.getInstance().getMessage("lblCommanderDealNDamageToTeam", team.get(0), team.get(1), name, damage));
+            } else {
+                sb.append(Localizer.getInstance().getMessage("lblCommanderDealNDamageToPlayer", p, name, damage));
+            }
+            sb.append("\n");
         }
         return sb.toString();
     }
@@ -509,7 +523,8 @@ public class PlayerView extends GameEntityView {
         set(TrackableProperty.Mana, mana);
     }
 
-    private List<String> getDetailsList() {
+    /** The player's details, without the commander lines that getDetails adds. */
+    public List<String> getDetailsList() {
         final List<String> details = Lists.newArrayListWithCapacity(8);
         details.add(Localizer.getInstance().getMessage("lblLifeHas", getLife()));
 
@@ -553,14 +568,13 @@ public class PlayerView extends GameEntityView {
         if (!ante.isEmpty()) {
             details.add(Localizer.getInstance().getMessage("lblAntedHas", Lang.joinHomogenous(ante)));
         }
-        details.addAll(getPlayerCommanderInfo());
         return details;
     }
     public String getDetails() {
         final StringBuilder builder = new StringBuilder();
         builder.append(getName());
         builder.append('\n');
-        for (final String detailsPart : getDetailsList()) {
+        for (final String detailsPart : Iterables.concat(getDetailsList(), getPlayerCommanderInfo())) {
             builder.append(detailsPart);
             builder.append('\n');
         }
@@ -571,7 +585,7 @@ public class PlayerView extends GameEntityView {
         builder.append("<html>");
         builder.append(getName());
         builder.append("<hr/>");
-        for (final String line : getDetailsList()) {
+        for (final String line : Iterables.concat(getDetailsList(), getPlayerCommanderInfo())) {
             builder.append(line);
             builder.append("<br/>");
         }

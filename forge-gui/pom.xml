@@ -4,7 +4,7 @@
     <parent>
         <artifactId>forge</artifactId>
         <groupId>forge</groupId>
-        <version>2.0.16</version>
+        <version>${revision}</version>
     </parent>
 
     <artifactId>forge-gui</artifactId>
@@ -115,6 +115,7 @@
                 <configuration>
                     <includes>
                         <include>**/*Should.java</include>
+                        <include>**/*Test.java</include>
                     </includes>
                 </configuration>
             </plugin>
