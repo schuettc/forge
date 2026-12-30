@@ -470,9 +470,11 @@ public final class GameMemento {
                 isTable = Table.class.isAssignableFrom(c), isCol = Collection.class.isAssignableFrom(c);
         if (isMap || isMulti || isTable || isCol) {
             if (n.contains("Immutable") || n.contains("Unmodifiable")) { return Kind.LEAF; }
-            // JDK/Guava view classes (keySet(), subList(), ...) would write through to their backing store
+            // JDK/Guava view classes (keySet(), subList(), ...) would write through to their backing store. A
+            // MultimapBuilder's multimap (Multimaps$CustomListMultimap and its kin) is storage, not a view: Phase keeps
+            // what waits for a player's next turn in one
             if ((n.startsWith("java.util.") || n.startsWith("com.google.common.")) && n.contains("$")
-                    && !n.contains("Synchronized")) {
+                    && !n.contains("Synchronized") && !n.contains("Multimaps$Custom")) {
                 return Kind.LEAF;
             }
             if (isMap) { return Kind.MAP; }

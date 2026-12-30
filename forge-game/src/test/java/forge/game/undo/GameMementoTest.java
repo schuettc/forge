@@ -112,6 +112,22 @@ public class GameMementoTest {
         assertAccounting(rec);
     }
 
+    /** Phase keeps "control their next turn" in a multimap built this way, under the player whose turn it waits for. */
+    @Test
+    public void commandsScheduledForAPlayerComeBack() {
+        final Root r = sampleRoot();
+        final Item first = r.items.get(0), second = r.items.get(1);
+        r.scheduled.put("player", first);
+        r.scheduled.put("player", second);
+        final GameMemento.Recorder rec = new GameMemento.Recorder();
+        final GameMemento m0 = rec.capture(r);
+        r.scheduled.removeAll("player");                      // the turn came: they ran
+        rec.capture(r);
+        AssertJUnit.assertTrue(m0.restore());
+        AssertJUnit.assertEquals(List.of(first, second), new ArrayList<>(r.scheduled.get("player")));
+        assertAccounting(rec);
+    }
+
     @Test
     public void fieldsAreRestoredBeforeContainersSoHashCodesAreRight() {
         final Root r = new Root();
