@@ -438,6 +438,76 @@ public class ComputerUtilManaTest extends SimulationTest {
                 "the next step pays with the Lotus");
     }
 
+    /** A person's board at this life, untapped and ready. */
+    private Player personsBoard(final int life, final String... permanents) {
+        final Player p = boardAtLife(life, permanents);
+        p.getGame().getAction().checkStateEffects(true);
+        p.dangerouslySetController(new PlayerControllerForTests(p.getGame(), p, p.getLobbyPlayer()));
+        return p;
+    }
+
+    /**
+     * Pays as the Auto button does: with the first of its three steps that finds a payment, which then has to pay the spell
+     * off, with the cards it named and for the life it named.
+     * @return the cards it named, or null when no step finds a payment
+     */
+    private CardCollection autoPays(final Player p, final String spell) {
+        final SpellAbility sa = addCardToZone(spell, p, ZoneType.Hand).getFirstSpellAbility();
+        sa.setActivatingPlayer(p);
+        final CardCollection board = new CardCollection(p.getCardsIn(ZoneType.Battlefield));
+        for (int step = 1; step <= 3; step++) {
+            final PlayerControllerAi payer = new PlayerControllerAi(p.getGame(), p, p.getLobbyPlayer());
+            payer.setAppliesAiManaRules(step == 1);
+            payer.setSparesLastResortMana(step < 3);
+            final List<SpellAbility> undoable = ComputerUtilMana.undoableManaAbilities(p);
+            final ManaCostBeingPaid planned = new ManaCostBeingPaid(sa.getPayCosts().getTotalMana());
+            final CardCollection[] plan = new CardCollection[1];
+            p.runWithController(() -> plan[0] = ComputerUtilMana.getManaSourcesToPayCost(planned, sa, p, false), payer);
+            if (plan[0] == null) {
+                continue;
+            }
+            undoable.forEach(ma -> ma.setUndoable(true));
+            final int life = p.getLife();
+            final String what = spell + ", step " + step + ", with " + plan[0];
+            p.runWithController(() -> assertTrue(ComputerUtilMana.payManaCost(
+                    new ManaCostBeingPaid(sa.getPayCosts().getTotalMana()), sa, p, false), "paid: " + what), payer);
+            final Set<Card> used = new HashSet<>();
+            board.stream().filter(c -> c.isTapped() || !c.isInPlay()).forEach(used::add);
+            assertEquals(used, new HashSet<>(plan[0]), what);
+            // City of Brass's damage waits on the stack; none of these boards has one
+            assertEquals(life - p.getLife(), planned.getLifeLost(), "life: " + what);
+            assertEquals(p.getLifeOwed(), 0, what);
+            return plan[0];
+        }
+        return null;
+    }
+
+    @Test
+    public void aFixersPaymentIsFinishedWithLifeForTheOtherSymbol() {
+        final Player p = personsBoard(4, "Blast Zone", "Chromatic Star", "Sanctum of Ugin", "Urza's Tower");
+        assertNotNull(autoPays(p, "Dismember"), "{1} and {B} off the Star, 2 life");
+        assertEquals(p.getLife(), 2);
+    }
+
+    @Test
+    public void aFixersPaymentIsFinishedWithTheManaItPlanned() {
+        final Player p = personsBoard(2, "Chromatic Star", "Irrigation Ditch");
+        assertNotNull(autoPays(p, "Burning Wish"), "{G}{U} off the Ditch: one for the Star's {R}, one for {1}");
+    }
+
+    @Test
+    public void aFixersCostTakesOnlyTheLifeThePlanSays() {
+        final Player p = personsBoard(1, "Chromatic Star", "Ancient Tomb", "Adarkar Wastes");
+        assertNotNull(autoPays(p, "Giant Growth"));
+        assertEquals(p.getLife(), 1, "Adarkar Wastes pays the Star, not Ancient Tomb");
+        for (final int life : new int[] { 1, 2, 3, 20 }) {
+            for (final String other : new String[] { "Wastes", "Swamp", "Horizon Canopy", "Adarkar Wastes" }) {
+                autoPays(personsBoard(life, "Chromatic Star", "Ancient Tomb", other), "Giant Growth");
+                autoPays(personsBoard(life, "Chromatic Star", "Ancient Tomb", other), "Colossal Might");
+            }
+        }
+    }
+
     @Test
     public void aPersonsXCountsTheLandsBesideAColorFixer() {
         final Player p = boardAtLife(20, "Forest", "Wastes", "Chromatic Star", "Terrarion");

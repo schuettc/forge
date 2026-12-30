@@ -859,6 +859,9 @@ public class ComputerUtilMana {
                 ? Collections.emptyMap() : counterSources(ai);
         final PersonsWay way = findPersonsWay(cost, sa, ai, checkPlayable, effect, unavailableSources,
                 reservedTappedCards, reservedSacrificedCards, reservedLife);
+        if (way.fixerPayment() != null) {
+            return payWithFixer(way.fixerPayment(), way.trial(), cost, sa, ai, test, effect);
+        }
         // spend counters only where the other sources can't pay
         if (!caps.isEmpty()) {
             final Map<Card, Integer> full = new HashMap<>(caps);
@@ -889,9 +892,25 @@ public class ComputerUtilMana {
      * What a person's payment does that the greedy order of the sources would miss.
      * @param symbolsForLife how many Phyrexian symbols to pay with life before anything else
      * @param withoutColorFixers whether to leave out the sources that only change a color (Chromatic Star)
+     * @param fixerPayment records a trial with color fixers, for the payment to follow; null without them
+     * @param trial the cost that trial paid, which says the life it takes
      */
-    private record PersonsWay(int symbolsForLife, boolean withoutColorFixers) {
-        static final PersonsWay NONE = new PersonsWay(0, false);
+    private record PersonsWay(int symbolsForLife, boolean withoutColorFixers, FixerPayment fixerPayment, ManaCostBeingPaid trial) {
+        static final PersonsWay NONE = new PersonsWay(0, false, null, null);
+    }
+
+    /** Pays as the trial with color fixers did: the abilities it used, and no others. */
+    private static List<SpellAbility> payWithFixer(final FixerPayment payment, final ManaCostBeingPaid trial, final ManaCostBeingPaid cost,
+            final SpellAbility sa, final Player ai, final boolean test, final boolean effect) {
+        if (test) {
+            cost.addLifePaid(trial.getLifePaid());
+            cost.addLifeLost(trial.getLifeLost());
+            return payment.abilities();
+        }
+        final List<ManaCostShard> shardsForLife = new ArrayList<>();
+        payment.pay(cost, effect, shardsForLife);
+        settleLife(cost, sa, ai, shardsForLife);
+        return cost.isPaid() ? payment.abilities() : null;
     }
 
     /**
@@ -899,7 +918,7 @@ public class ComputerUtilMana {
      * A coloured source goes to a Phyrexian symbol first: when that leaves the rest unpaid (Gut Shot under Thorn of Amethyst
      * with one Mountain), life for as few symbols as it takes. A color fixer is used only when nothing else pays: it may be
      * used up (Chromatic Star), and can take the very source that pays without it (Thopter Foundry with Arcum's Astrolabe,
-     * Urza and Watery Grave).
+     * Urza and Watery Grave). A payment with one then follows its trial ({@link FixerPayment}).
      */
     private static PersonsWay findPersonsWay(final ManaCostBeingPaid cost, final SpellAbility sa, final Player ai,
             final boolean checkPlayable, final boolean effect, final Collection<Card> unavailableSources,
@@ -915,11 +934,13 @@ public class ComputerUtilMana {
         }
         final BiFunction<Boolean, Boolean, PersonsWay> find = (withoutFixers, survives) -> {
             for (int forLife = 0; forLife <= (appliesAiManaRules(ai) ? 0 : symbols); forLife++) {
-                final PersonsWay way = new PersonsWay(forLife, withoutFixers);
                 final ManaCostBeingPaid trial = new ManaCostBeingPaid(cost);
+                final PersonsWay way = withoutFixers || !fixers ? new PersonsWay(forLife, withoutFixers, null, null)
+                        : new PersonsWay(forLife, false, new FixerPayment(ai, sa, cost), trial);
                 if (payManaCost(trial, sa, ai, true, checkPlayable, effect, Collections.emptyMap(), true, unavailableSources, null,
                         reservedTappedCards, reservedSacrificedCards, reservedLife, way) != null
-                        && (!survives || ai.getLife() - ai.getLifeOwed() > trial.getLifeLost() || ai.cantLoseForZeroOrLessLife())) {
+                        && (!survives || ai.getLife() - ai.getLifeOwed() > trial.getLifeLost() || ai.cantLoseForZeroOrLessLife())
+                        && (way.fixerPayment() == null || way.fixerPayment().canBeFollowed())) {
                     return way;
                 }
             }
@@ -929,7 +950,7 @@ public class ComputerUtilMana {
         if (way == null && fixers && !paysWithLastResorts(ai, () -> find.apply(true, true) != null)) {
             way = find.apply(false, false);
         }
-        return way == null ? new PersonsWay(0, fixers) : way;
+        return way == null ? new PersonsWay(0, fixers, null, null) : way;
     }
 
     /** Whether a step that spares a person's last resorts leaves a payment they survive to the step that spends them. */
@@ -1016,6 +1037,9 @@ public class ComputerUtilMana {
             }
             final ManaCostShard symbol = cost.getUnpaidShards().stream().filter(ManaCostShard::isPhyrexian).findFirst().get();
             cost.decreaseShard(symbol, 1);
+            if (way.fixerPayment() != null) {
+                way.fixerPayment().addSymbolForLife(symbol);
+            }
             if (test) {
                 phyLifeToPay += 2;
                 cost.addLifePaid(2);
@@ -1182,7 +1206,11 @@ public class ComputerUtilMana {
                     continue;
                 }
 
-                if (toPay.isPhyrexian()) {
+                if (way.fixerPayment() != null) {
+                    final ManaCostShard symbol = toPay.isPhyrexian() ? toPay : ManaCostShard.BLACK;
+                    way.fixerPayment().addSymbolForLife(symbol);
+                    cost.decreaseShard(symbol, 1);
+                } else if (toPay.isPhyrexian()) {
                     cost.payPhyrexian();
                     if (!test) {
                         sa.setSpendPhyrexianMana(true);
@@ -1253,6 +1281,12 @@ public class ComputerUtilMana {
                 }
 
                 String manaProduced = predictMana(saPayment, ai, toPay, triggeredShard);
+                if (way.fixerPayment() != null) {
+                    // a snow source's mana by its color, which the {S} it is meant for hides
+                    way.fixerPayment().add(saPayment, activeManaPart(saPayment).getManaPart(), triggeredShard,
+                            toPay.isSnow() ? predictMana(saPayment, ai, ManaCostShard.GENERIC, triggeredShard) : manaProduced,
+                            getManaCostToActivate(saPayment), getLifeCost(saPayment), damageFromManaAbility(ai, saPayment));
+                }
                 payMultipleMana(cost, manaProduced, ai);
                 testLifeSpent += getLifeCost(saPayment);
                 // the mana to activate the ability has to come from the remaining sources
