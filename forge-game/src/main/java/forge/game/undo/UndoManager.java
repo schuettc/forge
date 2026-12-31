@@ -26,10 +26,11 @@ public final class UndoManager {
     public static final boolean OWN_TURN_ONLY = false;
     /**
      * A saved point: a priority prompt, or one of the kept player's mulligan decisions, with where the mulligans stood
-     * in {@code mulligan} (null otherwise).
+     * in {@code mulligan} (null otherwise). {@code random} is the random stream's state there, for the kept player's
+     * points only (null otherwise): the same actions after going back get the same random results.
      */
     private record Entry(GameMemento memento, int logSize, int turn, PhaseType phase, boolean turnStart,
-                         MulliganService.Point mulligan) {}
+                         MulliganService.Point mulligan, byte[] random) {}
 
     private final Deque<Entry> stack = new ArrayDeque<>();   // newest first
     private long randomMark = MyRandom.callCount();
@@ -343,7 +344,7 @@ public final class UndoManager {
             final GameMemento m = recorder.capture(game);
             lastObjects = m.objectCount();
             final var ph = game.getPhaseHandler();
-            entry = new Entry(m, game.getGameLog().size(), ph.getTurn(), ph.getPhase(), false, null);
+            entry = new Entry(m, game.getGameLog().size(), ph.getTurn(), ph.getPhase(), false, null, null);
         } catch (final OutOfMemoryError ex) {
             dropHistory("Low memory");
             return;
@@ -444,7 +445,8 @@ public final class UndoManager {
             final var ph = game.getPhaseHandler();
             // the kept player's first priority of one of their turns: where going back to that turn lands
             final boolean turnStart = keptPlayer == who && ph.isPlayerTurn(who) && ph.getTurn() != markedTurn;
-            entry = new Entry(m, game.getGameLog().size(), ph.getTurn(), ph.getPhase(), turnStart, mulligan);
+            entry = new Entry(m, game.getGameLog().size(), ph.getTurn(), ph.getPhase(), turnStart, mulligan,
+                    keptPlayer == who ? MyRandom.saveState() : null);
             lowMemorySkips = 0;
         } catch (final OutOfMemoryError ex) {
             dropHistory("Low memory");
@@ -637,6 +639,7 @@ public final class UndoManager {
                 otherRandomMark = MyRandom.callCount();
                 otherJustRestored = true;
             } else {
+                MyRandom.restoreState(target.random());
                 randomMark = MyRandom.callCount();
                 justRestored = true;
                 otherCapturedSinceKept = false;   // the restored memento is the recorder's latest again

@@ -25,6 +25,7 @@ import forge.item.PaperCard;
 import forge.localinstance.properties.ForgePreferences.FPref;
 import forge.util.Lang;
 import forge.util.Localizer;
+import forge.util.MyRandom;
 import org.testng.annotations.BeforeClass;
 import org.testng.annotations.Test;
 
@@ -33,6 +34,7 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Random;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -196,7 +198,7 @@ public class UndoMulliganShould {
     }
 
     @Test
-    public void aMulliganTakenAfterTheRestoreDealsAfresh() {
+    public void aMulliganTakenAgainAfterTheRestoreDealsTheSameCards() {
         final List<List<Card>> shown = new ArrayList<>();
         final int[] restores = {0};
         final Script script = new Script() {
@@ -211,12 +213,19 @@ public class UndoMulliganShould {
         };
         final Table t = new Table(new RecordingScript(script, shown, new ArrayList<>()), true);
 
-        t.play();
+        final Random before = MyRandom.getRandom();
+        MyRandom.setRandom(new Random(20261230L));
+        try {
+            t.play();
+        } finally {
+            MyRandom.setRandom(before);
+        }
 
         assertThat(restores[0]).isEqualTo(1);
         assertThat(shown).hasSize(4);
         assertThat(shown.get(2)).containsExactlyElementsOf(shown.get(0));
-        assertThat(sorted(shown.get(3))).isNotEqualTo(sorted(shown.get(1)));
+        assertThat(shown.get(1)).isNotEqualTo(shown.get(0));
+        assertThat(shown.get(3)).containsExactlyElementsOf(shown.get(1));
     }
 
     /**
@@ -320,13 +329,6 @@ public class UndoMulliganShould {
 
         assertThat(atPriority).hasSize(1);
         assertThat(atPriority.get(0)).noneMatch(UndoManager.Step::mulligan);
-    }
-
-    private static List<Integer> sorted(final List<Card> cards) {
-        final List<Integer> ids = new ArrayList<>();
-        for (final Card c : cards) { ids.add(c.getId()); }
-        Collections.sort(ids);
-        return ids;
     }
 
     /**

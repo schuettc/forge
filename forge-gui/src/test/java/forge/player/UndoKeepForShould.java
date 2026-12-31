@@ -11,6 +11,7 @@ import forge.gui.interfaces.FakeGuiGame;
 import forge.localinstance.properties.ForgePreferences.FPref;
 import forge.util.Lang;
 import forge.util.Localizer;
+import forge.util.MyRandom;
 import forge.card.CardRarity;
 import forge.card.CardRules;
 import forge.game.card.CardFactory;
@@ -31,6 +32,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -209,6 +211,33 @@ public class UndoKeepForShould {
         assertThat(um.undo(g.game)).isTrue();
         assertThat(g.human.getCardsIn(ZoneType.Library)).containsExactlyElementsOf(lib);
         assertThat(g.human.getCardsIn(ZoneType.Hand)).isEmpty();
+    }
+
+    @Test
+    public void aShuffleAndDrawRepeatedAfterAnUndoGivesTheSameCards() {
+        final Random before = MyRandom.getRandom();
+        MyRandom.setRandom(new Random(20261230L));
+        try {
+            final Table g = keptGame();
+            final UndoManager um = undo(g);
+            library(g, g.human, 40);
+            um.checkpoint(g.game, g.human);
+
+            g.human.shuffle(null);
+            g.human.drawCards(7);
+            final List<Card> first = new ArrayList<>(g.human.getCardsIn(ZoneType.Hand));
+            um.checkpoint(g.game, g.human);
+            assertThat(um.undo(g.game)).isTrue();
+            um.checkpoint(g.game, g.human);   // the restored prompt, asked again
+
+            g.human.shuffle(null);
+            g.human.drawCards(7);
+
+            assertThat(first).hasSize(7);
+            assertThat(g.human.getCardsIn(ZoneType.Hand)).containsExactlyElementsOf(first);
+        } finally {
+            MyRandom.setRandom(before);
+        }
     }
 
     @Test
