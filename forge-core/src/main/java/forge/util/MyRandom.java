@@ -17,6 +17,12 @@
  */
 package forge.util;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
+import java.io.UncheckedIOException;
 import java.security.SecureRandom;
 import java.util.Map;
 import java.util.Random;
@@ -39,7 +45,7 @@ public class MyRandom {
      * The draw counter lives on the stream, so a game's undo detection only sees its own draws.
      */
     private static final class CountingRandom extends Random {
-        private final Random delegate;
+        private volatile Random delegate;   // replaced by restoreState
         private final AtomicLong calls = new AtomicLong();
         CountingRandom(Random delegate) { super(0); this.delegate = delegate; }
         @Override protected int next(int bits) {
@@ -70,6 +76,37 @@ public class MyRandom {
 
     /** Number of random draws made so far on the current thread's stream. Used by undo to detect that randomness was consumed. */
     public static long callCount() { return random.get().callCount(); }
+
+    /**
+     * The state of the current thread's stream, for {@link #restoreState}; null when it has none to repeat (Forge's
+     * default is a SecureRandom; only a plain {@link Random}, as a seeded game has, can be repeated).
+     */
+    public static byte[] saveState() {
+        final Random r = random.get().delegate;
+        if (r.getClass() != Random.class) { return null; }
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream(128);
+        try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+            out.writeObject(r);
+        } catch (final IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return bytes.toByteArray();
+    }
+
+    /**
+     * Puts the current thread's stream back to a {@link #saveState}, so the same draws come again; does nothing for
+     * null. Every thread sharing the stream sees it. {@link #callCount} goes on: it counts draws made, not a position.
+     */
+    public static void restoreState(final byte[] state) {
+        if (state == null) { return; }
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(state))) {
+            random.get().delegate = (Random) in.readObject();
+        } catch (final IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (final ClassNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+    }
 
     // Debug only (-Dforge.undo.debug=true): tally draws by thread and call site, to find who consumes randomness.
     private static final boolean TRACE = Boolean.getBoolean("forge.undo.debug");
