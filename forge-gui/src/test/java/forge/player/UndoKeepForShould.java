@@ -18,6 +18,7 @@ import forge.item.PaperCard;
 import forge.game.Game;
 import forge.game.card.Card;
 import forge.game.card.CardCollection;
+import forge.game.combat.Combat;
 import forge.game.phase.PhaseHandler;
 import forge.game.phase.PhaseType;
 import forge.game.player.Player;
@@ -125,6 +126,20 @@ public class UndoKeepForShould {
             cards.add(c);
         }
         return cards;
+    }
+
+    private static Card creature(final Table g, final Player owner) {
+        final Card c = g.card(owner, "Bear " + owner.getName(), "Types:Creature Bear", "PT:2/2");
+        owner.getZone(ZoneType.Battlefield).add(c);
+        return c;
+    }
+
+    /** The opponent's combat on turn 4, at this step of it, with nothing attacking yet. */
+    private static Combat opponentsCombat(final Table g, final PhaseType step) {
+        final PhaseHandler ph = g.game.getPhaseHandler();
+        ph.devModeSet(step, g.opponent, false, 4);
+        ph.setCombat(new Combat(g.opponent));
+        return ph.getCombat();
     }
 
     @Test
@@ -339,6 +354,44 @@ public class UndoKeepForShould {
         assertThat(g.human.getLife()).isEqualTo(20);
         assertThat(g.opponent.getLife()).isEqualTo(20);
         assertThat(ph.getTurn()).isEqualTo(3);
+    }
+
+    @Test
+    public void undoPastTheEndOfCombatBringsTheAttackBack() {
+        final Table g = keptGame();
+        final UndoManager um = undo(g);
+        final PhaseHandler ph = g.game.getPhaseHandler();
+        final Card attacker = creature(g, g.opponent);
+        final Card blocker = creature(g, g.human);
+        final Combat combat = opponentsCombat(g, PhaseType.COMBAT_DECLARE_BLOCKERS);
+        combat.addAttacker(attacker, g.human);
+        combat.addBlocker(attacker, blocker);
+        um.checkpoint(g.game, g.human);
+
+        ph.endCombat();
+        ph.devModeSet(PhaseType.MAIN2, g.opponent, false, 4);
+        um.checkpoint(g.game, g.human);
+
+        assertThat(um.undo(g.game)).isTrue();
+        assertThat(ph.getCombat()).isNotNull();
+        assertThat(ph.getCombat().getAttackersOf(g.human)).containsExactly(attacker);
+        assertThat(ph.getCombat().getBlockers(attacker)).containsExactly(blocker);
+    }
+
+    @Test
+    public void undoToBeforeTheAttackTakesItBack() {
+        final Table g = keptGame();
+        final UndoManager um = undo(g);
+        final Card attacker = creature(g, g.opponent);
+        creature(g, g.human);
+        final Combat combat = opponentsCombat(g, PhaseType.COMBAT_DECLARE_ATTACKERS);
+        um.checkpoint(g.game, g.human);
+
+        combat.addAttacker(attacker, g.human);
+        um.checkpoint(g.game, g.human);
+
+        assertThat(um.undo(g.game)).isTrue();
+        assertThat(g.game.getPhaseHandler().getCombat().getAttackers()).isEmpty();
     }
 
     @Test
