@@ -128,6 +128,36 @@ public class GameMementoTest {
         assertAccounting(rec);
     }
 
+    /** Combat keeps its attackers, blockers and damage order in suppliers like this one. */
+    @Test
+    public void whatAMemoizedSupplierHoldsComesBack() {
+        final Root r = sampleRoot();
+        final Item first = r.items.get(0), second = r.items.get(1);
+        r.lazy.get().add(first);
+        final GameMemento.Recorder rec = new GameMemento.Recorder();
+        final GameMemento m0 = rec.capture(r);
+        r.lazy.get().clear();
+        r.lazy.get().add(second);
+        rec.capture(r);
+        AssertJUnit.assertTrue(m0.restore());
+        AssertJUnit.assertEquals(List.of(first), r.lazy.get());
+        AssertJUnit.assertTrue(m0.problems.isEmpty());
+        assertAccounting(rec);
+    }
+
+    @Test
+    public void aMemoizedSupplierNotReadYetComesBackEmpty() {
+        final Root r = sampleRoot();
+        final GameMemento.Recorder rec = new GameMemento.Recorder();
+        final GameMemento m0 = rec.capture(r);                // nothing has called get() yet
+        r.lazy.get().add(r.items.get(0));
+        rec.capture(r);
+        AssertJUnit.assertTrue(m0.restore());
+        AssertJUnit.assertTrue(r.lazy.get().isEmpty());
+        AssertJUnit.assertTrue(m0.problems.isEmpty());
+        assertAccounting(rec);
+    }
+
     @Test
     public void fieldsAreRestoredBeforeContainersSoHashCodesAreRight() {
         final Root r = new Root();

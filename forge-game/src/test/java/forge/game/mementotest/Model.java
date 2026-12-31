@@ -1,5 +1,7 @@
 package forge.game.mementotest;
 
+import com.google.common.base.Supplier;
+import com.google.common.base.Suppliers;
 import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.HashBasedTable;
 import com.google.common.collect.Multimap;
@@ -63,6 +65,7 @@ public final class Model {
         public final Table<String, String, Item> grid = HashBasedTable.create();
         public final Map<KeyedItem, String> keyed = new HashMap<>();
         public final ExplodingList fragile = new ExplodingList();
+        public final Supplier<List<Item>> lazy = Suppliers.memoize(ArrayList::new);
         public Item current;
         public int counter;
         public Item[] ring = new Item[4];

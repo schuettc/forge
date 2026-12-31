@@ -197,14 +197,15 @@ public final class GameMemento {
     }
 
     private static final class ClassInfo {
-        final Field[] fields;      // every non-static field of the forge.* part of the hierarchy
+        final Field[] fields;      // every non-static field of the forge.* classes, or a memoized supplier's
         final int[] pk;            // P_REF or a primitive kind, per field
         final boolean[] stored;    // false for final fields: walked, but not stored or restored
         final int nRefs, nPrims;   // number of stored reference / primitive fields
 
         ClassInfo(Class<?> c) {
             final List<Field> out = new ArrayList<>();
-            for (Class<?> t = c; t != null && t.getName().startsWith("forge."); t = t.getSuperclass()) {
+            for (Class<?> t = c; t != null && (t.getName().startsWith("forge.") || isMemoizingSupplier(t));
+                    t = t.getSuperclass()) {
                 for (Field f : t.getDeclaredFields()) {
                     if (Modifier.isStatic(f.getModifiers())) { continue; }
                     f.setAccessible(true);
@@ -482,10 +483,20 @@ public final class GameMemento {
             if (isTable) { return Kind.TABLE; }
             return Kind.COLLECTION;
         }
+        if (isMemoizingSupplier(c)) { return Kind.OBJECT; }
         if (c.isAnonymousClass() || c.isSynthetic() || n.contains("$$")) { return Kind.LEAF; } // closures
         for (String s : SKIP) { if (n.startsWith(s)) { return Kind.LEAF; } }
         for (String p : WALK) { if (n.startsWith(p)) { return Kind.OBJECT; } }
         return Kind.LEAF;
+    }
+
+    /**
+     * What Guava's Suppliers.memoize returns. Combat keeps its attackers, blockers and damage order in these. Their own
+     * fields are stored, and get() is never called here, so one that was not read yet goes back to not read.
+     */
+    private static boolean isMemoizingSupplier(Class<?> c) {
+        final String n = c.getName();
+        return n.startsWith("com.google.common.base.Suppliers$") && n.contains("MemoizingSupplier");
     }
 
     private static ClassInfo infoOf(Class<?> c) {
