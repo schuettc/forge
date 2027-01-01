@@ -85,7 +85,7 @@ public class GameRules {
         this.planeswalkerUniquenessRule = planeswalkerUniquenessRule;
     }
 
-    /** Before Magic 2010 (Comprehensive Rules of February 2004, 310.1): combat damage goes on the stack and is dealt when it resolves. */
+    /** The rules before Magic 2010 (Comprehensive Rules of May 2009, 310): combat damage is dealt when it resolves. */
     public boolean hasCombatDamageOnStack() {
         return combatDamageUsesStack;
     }

@@ -123,7 +123,7 @@ public class StackItemView extends TrackableObject implements IHasCardView {
         set(TrackableProperty.SourceTrigger, si.getSpellAbility().getSourceTrigger());
     }
 
-    /** Combat damage on the stack (rules before Magic 2010): no spell or ability; its source card is only a stand-in. */
+    /** Not a spell or ability; its source card is only a stand-in. */
     public boolean isCombatDamage() {
         return get(TrackableProperty.CombatDamage);
     }
